@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Persistent mode",
+    "description": "Adds an optional ∞ Persistent mode to the model menu with a draggable Off + 9-tier budget slider (30m to 7d) featuring tier-reactive pure-CSS visuals and live budget changes, a matching inline stroked ∞ symbol with animated tier color to the left of the model selector that never shifts the trigger or its menu, and an animated composer border while active, pause/resume, live countdown and round status, graceful wrap-up, automatic checkpoints, file watching, evidence cleanup, and automatic recovery after plugin reload or a full host restart. Pane actions use an owner-only silent control channel that writes no command records; acknowledgements appear as hover-pausable, click-dismissable fading in-app reminders, while manual /persistent commands keep full native feedback. It guards the highest available reasoning effort, automatically cold-resumes interrupted local continuable subagents through DSH's subagent API, stays emulated through a native capability seam until a host transport exists, and never elevates permissions automatically.",
+    "detail": "docs/DETAIL.md"
+  }
+}

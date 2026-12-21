@@ -1,0 +1,6 @@
+- insert:
+    - id: persistent-mode
+      name: 'dsh-persistent-mode'
+      config:
+        defaultBudget: '24h'
+        defaultMaxGoalRounds: 64

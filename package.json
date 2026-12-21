@@ -1,0 +1,67 @@
+{
+  "name": "dsh-persistent-mode",
+  "version": "0.11.2",
+  "description": "Persistent mode for DSH Desktop: an opt-in reasoning mode that keeps working toward your goal until done or out of budget.",
+  "license": "MIT",
+  "author": "DSH Persistent Mode Contributors",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ZeldricXu/DSH_PersistentMode.git"
+  },
+  "homepage": "https://github.com/ZeldricXu/DSH_PersistentMode#readme",
+  "bugs": {
+    "url": "https://github.com/ZeldricXu/DSH_PersistentMode/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "persistent-mode",
+    "goal-directed",
+    "autonomous-agent",
+    "agentic-workflow",
+    "cordis"
+  ],
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "src",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs/DETAIL.md",
+    "docs/DETAIL.zh.md",
+    "docs/preview.svg",
+    "icon.svg",
+    "README.md",
+    "README.zh.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-model-selection"
+      ]
+    }
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

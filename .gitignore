@@ -1,0 +1,17 @@
+node_modules/
+dist/
+*.tgz
+.DS_Store
+Thumbs.db
+
+# Internal working notes and historical preview captures are kept locally but
+# are not part of the published source tree or npm package.
+/docs/review*.md
+/docs/spike-notes.md
+/docs/verification.md
+/docs/geometry/
+/docs/superpowers/
+/docs/slider-previews/
+/docs/input-previews/
+/docs/reminder-previews/
+/scripts/
