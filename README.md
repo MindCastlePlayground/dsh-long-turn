@@ -10,7 +10,7 @@ DSH Persistent Mode is an optional plugin for DSH Desktop. It turns a task into 
 
 - **Automatic multi-round execution**: the first real user message becomes the goal, and DSH's goal round driver continues it automatically. Attachment-only first messages are supported with a default objective.
 - **Live panel**: the **Persistent mode** row in the model menu shows `Off`, `On`, or `Paused`. Its panel shows the active budget, remaining time, goal rounds, and Pause/Resume controls.
-- **Nine-tier budget slider**: choose `30m`, `1h`, `2h`, `4h`, `8h`, `12h`, `24h`, `3d`, or `7d` above `Off`. Each active tier has its own color palette and pure-CSS motion. English labels use `30m` … `7d`; Chinese uses localized durations and ticks such as `7 天` … `7天`.
+- **Nine-tier budget slider**: choose `30m`, `1h`, `2h`, `4h`, `8h`, `12h`, `24h`, `3d`, or `7d` above `Off`. Each active tier has its own color palette and pure-CSS motion. Budget values and ticks use compact `m` / `h` / `d` notation throughout the UI.
 - **Continuous drag with deliberate commit**: dragging only updates a local draft. Holding still for 180 ms snaps the thumb visually to the nearest tier; releasing commits once. Budget changes while active or paused preserve the goal, rounds, and checkpoint.
 - **Composer ∞ badge and border**: while active, a transparent stroked `∞` appears to the left of the model selector, colored for the current tier, together with a matching animated composer border. Both disappear when Off.
 - **Quiet acknowledgements**: enable, budget change, pause, resume, and Off show a small top-center reminder. Reminders support hover-to-pause, click-to-dismiss, screen-reader announcements, and are isolated per session without covering native toasts.
@@ -33,7 +33,7 @@ Requirements:
 
 In DSH Desktop, open **Plugins → Add plugin** and select this plugin directory. After installing or updating, refresh the page or reopen Desktop so Host commands and updated code are loaded.
 
-A packaged npm tarball, `dsh-persistent-mode-0.11.2.tgz`, is available under [GitHub Releases](https://github.com/ZeldricXu/DSH_PersistentMode/releases).
+A packaged npm tarball, `dsh-persistent-mode-0.11.3.tgz`, is available under [GitHub Releases](https://github.com/ZeldricXu/DSH_PersistentMode/releases).
 
 ## Usage
 

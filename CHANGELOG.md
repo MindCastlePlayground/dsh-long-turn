@@ -2,10 +2,20 @@
 
 All notable changes to DSH Persistent Mode are documented here. This project uses Semantic Versioning.
 
+## [0.11.3] - 2026-12-21
+
+### Changed
+- Standardized every budget label on compact `m` / `h` / `d` notation in all UI languages. Chinese and English both show ticks `30m` … `7d`, selected values such as `7d`, custom values such as `45m` or `1h30m`, and compact units in reminder copy and accessibility labels.
+- Removed the language-specific budget-label distinction from the English and Chinese READMEs.
+
+### Verification
+- 330 automated tests pass locally and on Ubuntu with Node.js 22.
+
 ## [0.11.2] - 2026-12-21
 
 ### Fixed
 - **Localized budget ticks**: Chinese UI now labels every slider tick in Chinese (`30分钟`, `1小时`, …, `3天`, `7天`) instead of showing raw command tokens such as `7d`. The selected budget value uses the same localized units (`7 天`), and English keeps compact `30m` … `7d` labels.
+- Superseded by 0.11.3: budget values and ticks now use compact `m` / `h` / `d` notation in every language.
 - Added regression coverage for all ten tick labels and the selected value in both Chinese and English.
 
 ### Documentation

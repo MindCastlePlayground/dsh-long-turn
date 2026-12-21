@@ -1385,7 +1385,7 @@ test('pane renders standard Off row, budget slider, description, and permissions
   assert.equal(slider.props.style.width, '100%');
   assert.equal(slider.props.style.accentColor, 'var(--dsw-alias-brand-primary, #6366f1)');
   const ticks = findAll(tree, (node) => node.props?.className === 'dsh-persistent-budget-tick');
-  assert.deepEqual(ticks.map((tick) => textOf(tick)), ['Off', '30分钟', '1小时', '2小时', '4小时', '8小时', '12小时', '24小时', '3天', '7天']);
+  assert.deepEqual(ticks.map((tick) => textOf(tick)), ['Off', '30m', '1h', '2h', '4h', '8h', '12h', '24h', '3d', '7d']);
   assert.equal(ticks[0].props.style.fontWeight, 600);
   assert.equal(ticks[0].props.style.color, 'var(--dsw-alias-label-primary, #e5e7eb)');
   assert.equal(ticks[1].props.style.fontWeight, 400);
@@ -1498,7 +1498,7 @@ test('pane dragging the slider to Off while active calls setPersistent(false) an
     let tree = view.render(props);
     let slider = findClass(tree, 'dsh-persistent-budget-slider');
     assert.equal(slider.props.value, 3);
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '2 小时');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '2h');
     slider.props.onPointerDown({ pointerId: 1, currentTarget: { setPointerCapture() {} } });
     slider.props.onChange({ target: { value: '0' } });
     tree = view.render(props);
@@ -1597,7 +1597,7 @@ test('pane failed budget commit restores the draft and keeps the error visible',
     initialSlider.props.onPointerDown({ pointerId: 1, currentTarget: { setPointerCapture() {} } });
     initialSlider.props.onChange({ target: { value: '1' } });
     tree = view.render(props);
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '30 分钟');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '30m');
     findClass(tree, 'dsh-persistent-budget-slider').props.onPointerUp();
     await flushAsync();
     assert.deepEqual(requested, [[true, '30m']]);
@@ -1642,7 +1642,7 @@ test('pane budget update rejection restores the current slot and reports a visib
     firstSlider.props.onPointerDown({ pointerId: 1, currentTarget: { setPointerCapture() {} } });
     firstSlider.props.onChange({ target: { value: '5' } });
     tree = view.render(props);
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '8 小时');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '8h');
     findClass(tree, 'dsh-persistent-budget-slider').props.onPointerUp();
     await flushAsync();
     assert.deepEqual(updates, ['8h']);
@@ -1651,7 +1651,7 @@ test('pane budget update rejection restores the current slot and reports a visib
     tree = view.render(props);
     assert.match(textOf(findOne(tree, (node) => node.props?.role === 'alert', 'visible error alert')), /bridge disconnected/);
     assert.equal(findClass(tree, 'dsh-persistent-budget-slider').props.value, 3);
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '2 小时');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '2h');
   } finally {
     clock.restore();
   }
@@ -2705,8 +2705,8 @@ test('fine-grained pointer drag previews raw values, visually snaps only after 1
     assert.equal(slider.props.step, '0.01');
     assert.equal(slider.props.value, 1.4);
     assert.equal(slider.props.disabled, false);
-    assert.equal(slider.props['aria-valuetext'], '30 分钟');
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '30 分钟');
+    assert.equal(slider.props['aria-valuetext'], '30m');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '30m');
     const ticks = findAll(tree, (node) => node.props?.className === 'dsh-persistent-budget-tick');
     assert.equal(ticks[1].props.style.fontWeight, 600);
     assert.equal(ticks[0].props.style.fontWeight, 400);
@@ -2718,8 +2718,8 @@ test('fine-grained pointer drag previews raw values, visually snaps only after 1
     slider = findClass(tree, 'dsh-persistent-budget-slider');
     assert.equal(slider.props.value, 2.6);
     assert.equal(slider.props.disabled, false);
-    assert.equal(slider.props['aria-valuetext'], '2 小时');
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '2 小时');
+    assert.equal(slider.props['aria-valuetext'], '2h');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '2h');
     assert.equal(clock.timeoutCount(), 1);
     assert.equal(calls.length, 0);
 
@@ -2727,7 +2727,7 @@ test('fine-grained pointer drag previews raw values, visually snaps only after 1
     tree = view.render(props);
     slider = findClass(tree, 'dsh-persistent-budget-slider');
     assert.equal(slider.props.value, 3.05);
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '2 小时');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '2h');
     assert.equal(clock.timeoutCount(), 1);
     assert.equal(calls.length, 0);
 
@@ -2736,8 +2736,8 @@ test('fine-grained pointer drag previews raw values, visually snaps only after 1
     slider = findClass(tree, 'dsh-persistent-budget-slider');
     assert.equal(slider.props.value, 4.72);
     assert.equal(slider.props.disabled, false);
-    assert.equal(slider.props['aria-valuetext'], '8 小时');
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '8 小时');
+    assert.equal(slider.props['aria-valuetext'], '8h');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '8h');
     assert.equal(clock.timeoutCount(), 1);
     assert.equal(calls.length, 0);
 
@@ -2754,7 +2754,7 @@ test('fine-grained pointer drag previews raw values, visually snaps only after 1
     tree = view.render(props);
     slider = findClass(tree, 'dsh-persistent-budget-slider');
     assert.equal(slider.props.value, 5);
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '8 小时');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '8h');
     assert.equal(slider.props.disabled, false);
     assert.equal(calls.length, 0);
     assert.equal(clock.timeoutCount(), 0);
@@ -2764,7 +2764,7 @@ test('fine-grained pointer drag previews raw values, visually snaps only after 1
     tree = view.render(props);
     slider = findClass(tree, 'dsh-persistent-budget-slider');
     assert.equal(slider.props.value, 4.1);
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '4 小时');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '4h');
     assert.equal(clock.timeoutCount(), 1);
     assert.equal(calls.length, 0);
 
@@ -2776,7 +2776,7 @@ test('fine-grained pointer drag previews raw values, visually snaps only after 1
     tree = view.render(props);
     slider = findClass(tree, 'dsh-persistent-budget-slider');
     assert.equal(slider.props.value, 4);
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '4 小时');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '4h');
     assert.equal(calls.length, 0);
     assert.equal(clock.timeoutCount(), 0);
     assert.equal(slider.props.disabled, false);
@@ -2785,14 +2785,14 @@ test('fine-grained pointer drag previews raw values, visually snaps only after 1
     tree = view.render(props);
     slider = findClass(tree, 'dsh-persistent-budget-slider');
     assert.equal(slider.props.value, 4.6);
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '8 小时');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '8h');
     assert.equal(clock.timeoutCount(), 1);
     clock.tick(180);
     await flushAsync();
     tree = view.render(props);
     slider = findClass(tree, 'dsh-persistent-budget-slider');
     assert.equal(slider.props.value, 5);
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '8 小时');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '8h');
     assert.equal(slider.props.disabled, false);
     assert.equal(calls.length, 0);
     assert.equal(clock.timeoutCount(), 0);
@@ -2838,7 +2838,7 @@ test('pointer release before visual snap rounds the final raw immediately and su
     tree = view.render(props);
     slider = findClass(tree, 'dsh-persistent-budget-slider');
     assert.equal(slider.props.value, 4.2);
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '4 小时');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '4h');
     assert.deepEqual(calls, []);
     clock.tick(50);
     assert.deepEqual(calls, []);
@@ -2973,7 +2973,7 @@ test('pane pause failures call reportFailure and remain visible', async () => {
   assert.equal(findClass(tree, 'dsh-persistent-pause').props.disabled, false);
 });
 
-test('slider tick labels are localized in Chinese and stay compact in English', () => {
+test('budget ticks and values use the same compact m/h/d notation in Chinese and English', () => {
   const zh = setupComponents({ locale: 'zh-CN' });
   const zhView = zh.mount(zh.Pane);
   const zhTree = zhView.render(makePaneProps({
@@ -2981,10 +2981,15 @@ test('slider tick labels are localized in Chinese and stay compact in English', 
   }));
   const zhTicks = findAll(zhTree, node => node.props?.className === 'dsh-persistent-budget-tick');
   assert.deepEqual(zhTicks.map(textOf), [
-    'Off', '30分钟', '1小时', '2小时', '4小时', '8小时', '12小时', '24小时', '3天', '7天',
+    'Off', '30m', '1h', '2h', '4h', '8h', '12h', '24h', '3d', '7d',
   ]);
-  assert.equal(textOf(findClass(zhTree, 'dsh-persistent-budget-value')), '7 天');
-  assert.equal(findClass(zhTree, 'dsh-persistent-budget-slider').props['aria-valuetext'], '7 天');
+  assert.equal(textOf(findClass(zhTree, 'dsh-persistent-budget-value')), '7d');
+  assert.equal(findClass(zhTree, 'dsh-persistent-budget-slider').props['aria-valuetext'], '7d');
+  const customTree = zhView.render(makePaneProps({
+    mode: makeActiveMode({ budgetMs: 90 * 60 * 1000 }),
+  }));
+  assert.equal(textOf(findClass(customTree, 'dsh-persistent-budget-value')), '1h30m');
+  assert.equal(findClass(customTree, 'dsh-persistent-budget-slider').props['aria-valuetext'], '1h30m');
   zhView.unmount();
 
   const en = setupComponents({ locale: 'en-US' });
@@ -3097,15 +3102,15 @@ test('pane layout wraps controls and uses theme tokens for narrow screens', () =
 
 test('slider maps all nine duration tokens to their coordinates and Chinese labels', () => {
   const cases = [
-    ['30m', 30 * 60 * 1000, 1, '30 分钟'],
-    ['1h', 60 * 60 * 1000, 2, '1 小时'],
-    ['2h', 2 * 60 * 60 * 1000, 3, '2 小时'],
-    ['4h', 4 * 60 * 60 * 1000, 4, '4 小时'],
-    ['8h', 8 * 60 * 60 * 1000, 5, '8 小时'],
-    ['12h', 12 * 60 * 60 * 1000, 6, '12 小时'],
-    ['24h', 24 * 60 * 60 * 1000, 7, '24 小时'],
-    ['3d', 3 * 24 * 60 * 60 * 1000, 8, '3 天'],
-    ['7d', 7 * 24 * 60 * 60 * 1000, 9, '7 天'],
+    ['30m', 30 * 60 * 1000, 1, '30m'],
+    ['1h', 60 * 60 * 1000, 2, '1h'],
+    ['2h', 2 * 60 * 60 * 1000, 3, '2h'],
+    ['4h', 4 * 60 * 60 * 1000, 4, '4h'],
+    ['8h', 8 * 60 * 60 * 1000, 5, '8h'],
+    ['12h', 12 * 60 * 60 * 1000, 6, '12h'],
+    ['24h', 24 * 60 * 60 * 1000, 7, '24h'],
+    ['3d', 3 * 24 * 60 * 60 * 1000, 8, '3d'],
+    ['7d', 7 * 24 * 60 * 60 * 1000, 9, '7d'],
   ];
   for (const [, ms, expectedIndex, expectedLabel] of cases) {
     const { Pane, mount } = setupComponents();
@@ -3158,7 +3163,7 @@ test('slider shell data-level and --pos follow continuous raw, visual snap, and 
     slider = findClass(tree, 'dsh-persistent-budget-slider');
     assert.equal(slider.props.value, 2.6);
     assert.equal(slider.props.disabled, false);
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '2 小时');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '2h');
     dots = findAll(
       tree,
       (node) => typeof node.props?.className === 'string'
@@ -3178,7 +3183,7 @@ test('slider shell data-level and --pos follow continuous raw, visual snap, and 
     slider = findClass(tree, 'dsh-persistent-budget-slider');
     assert.equal(slider.props.value, 3);
     assert.equal(slider.props.disabled, false);
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '2 小时');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '2h');
     assert.deepEqual(calls, []);
 
     slider.props.onChange({ target: { value: '4.2' } });
@@ -3188,7 +3193,7 @@ test('slider shell data-level and --pos follow continuous raw, visual snap, and 
     assert.ok(closeTo(shell.props.style['--pos'], 4.2 / 9));
     slider = findClass(tree, 'dsh-persistent-budget-slider');
     assert.equal(slider.props.value, 4.2);
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '4 小时');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '4h');
     assert.deepEqual(calls, []);
 
     slider.props.onPointerUp();
@@ -3231,7 +3236,7 @@ test('pointer, touch, and blur release handlers flush a dirty draft exactly once
       firstSlider.props.onChange({ target: { value: '1.4' } });
       tree = view.render(props);
       const slider = findClass(tree, 'dsh-persistent-budget-slider');
-      assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '30 分钟');
+      assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '30m');
       assert.equal(calls.length, 0);
       assert.equal(clock.timeoutCount(), 1);
       slider.props[endEvent]();
@@ -3276,11 +3281,11 @@ test('active slider updates budget while running and paused without dismissing',
     let tree = view.render(runningProps);
     let slider = findClass(tree, 'dsh-persistent-budget-slider');
     assert.equal(slider.props.value, 7);
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '24 小时');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '24h');
     slider.props.onPointerDown({ pointerId: 1, currentTarget: { setPointerCapture() {} } });
     slider.props.onChange({ target: { value: '3' } });
     tree = view.render(runningProps);
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '2 小时');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '2h');
     assert.equal(updates.length, 0);
     findClass(tree, 'dsh-persistent-budget-slider').props.onPointerUp();
     await flushAsync();
@@ -3299,7 +3304,7 @@ test('active slider updates budget while running and paused without dismissing',
     slider.props.onPointerDown({ pointerId: 2, currentTarget: { setPointerCapture() {} } });
     slider.props.onChange({ target: { value: '5' } });
     tree = view.render(pausedProps);
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '8 小时');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '8h');
     assert.deepEqual(updates, ['2h']);
     findClass(tree, 'dsh-persistent-budget-slider').props.onPointerUp();
     await flushAsync();
@@ -3364,8 +3369,8 @@ test('active custom budget displays its real duration and commits the selected s
     let tree = view.render(props);
     let slider = findClass(tree, 'dsh-persistent-budget-slider');
     assert.equal(slider.props.value, 1);
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '45 分钟');
-    assert.equal(slider.props['aria-valuetext'], '45 分钟');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '45m');
+    assert.equal(slider.props['aria-valuetext'], '45m');
     slider.props.onPointerUp();
     await flushAsync();
     assert.deepEqual(updates, []);
@@ -3374,7 +3379,7 @@ test('active custom budget displays its real duration and commits the selected s
     slider.props.onChange({ target: { value: '1' } });
     tree = view.render(props);
     slider = findClass(tree, 'dsh-persistent-budget-slider');
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '30 分钟');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '30m');
     slider.props.onPointerUp();
     await flushAsync();
     assert.deepEqual(updates, ['30m']);
@@ -3383,7 +3388,7 @@ test('active custom budget displays its real duration and commits the selected s
     slider.props.onChange({ target: { value: '4' } });
     tree = view.render(props);
     slider = findClass(tree, 'dsh-persistent-budget-slider');
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '4 小时');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '4h');
     slider.props.onPointerUp();
     await flushAsync();
     assert.deepEqual(updates, ['30m', '4h']);
@@ -3411,7 +3416,7 @@ test('visual snap timeout is cleared on unmount without submitting', async () =>
     slider.props.onPointerDown({ pointerId: 1, currentTarget: { setPointerCapture() {} } });
     slider.props.onChange({ target: { value: '2.6' } });
     tree = view.render(props);
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '2 小时');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '2h');
     assert.equal(findClass(tree, 'dsh-persistent-budget-slider').props.value, 2.6);
     assert.equal(clock.timeoutCount(), 1);
     assert.deepEqual(clock.timeoutDelays(), [180]);
@@ -3460,11 +3465,11 @@ test('Pause and Resume restore an uncommitted draft before invoking their action
       });
       let tree = view.render(props);
       const slider = findClass(tree, 'dsh-persistent-budget-slider');
-      assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '2 小时');
+      assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '2h');
       slider.props.onPointerDown({ pointerId: 1, currentTarget: { setPointerCapture() {} } });
       slider.props.onChange({ target: { value: '4.6' } });
       tree = view.render(props);
-      assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '8 小时');
+      assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '8h');
       assert.equal(findClass(tree, 'dsh-persistent-budget-slider').props.value, 4.6);
       assert.equal(findClass(tree, 'dsh-persistent-budget-slider').props.disabled, false);
       assert.equal(clock.timeoutCount(), 1);
@@ -3478,7 +3483,7 @@ test('Pause and Resume restore an uncommitted draft before invoking their action
       assert.deepEqual(resumeCalls, scenario.kind === 'resume' ? [true] : []);
       assert.deepEqual(budgetCalls, []);
       tree = view.render(props);
-      assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '2 小时');
+      assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '2h');
       assert.equal(findClass(tree, 'dsh-persistent-budget-slider').props.value, 3);
       assert.equal(clock.timeoutCount(), 0);
       const restoredSlider = findClass(tree, 'dsh-persistent-budget-slider');
@@ -3520,7 +3525,7 @@ test('custom keyboard keys move whole slots, prevent native stepping, and commit
     slider = findClass(tree, 'dsh-persistent-budget-slider');
     assert.equal(slider.props.value, 4);
     assert.equal(slider.props.disabled, false);
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '4 小时');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '4h');
     assert.deepEqual(calls, []);
     clock.tick(500);
     await flushAsync();
@@ -3552,7 +3557,7 @@ test('custom keyboard keys move whole slots, prevent native stepping, and commit
     endTree = endView.render(makePaneProps({ mode: makeInactiveMode(), setPersistent: async (...args) => { endCalls.push(args); return { ok: true }; } }));
     endSlider = findClass(endTree, 'dsh-persistent-budget-slider');
     assert.equal(endSlider.props.value, 9);
-    assert.equal(textOf(findClass(endTree, 'dsh-persistent-budget-value')), '7 天');
+    assert.equal(textOf(findClass(endTree, 'dsh-persistent-budget-value')), '7d');
     assert.deepEqual(endCalls, []);
     endSlider.props.onKeyUp({ key: 'End' });
     assert.deepEqual(endCalls, [[true, '7d']]);
@@ -3607,7 +3612,7 @@ test('pointercancel and touchcancel discard the draft without submitting', async
       slider.props[startEvent]({ pointerId: 1, currentTarget: { setPointerCapture() {} } });
       slider.props.onChange({ target: { value: '2.6' } });
       tree = view.render(props);
-      assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '2 小时');
+      assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '2h');
       assert.equal(findClass(tree, 'dsh-persistent-budget-slider').props.value, 2.6);
       assert.equal(findClass(tree, 'dsh-persistent-budget-slider').props.disabled, false);
       assert.equal(clock.timeoutCount(), 1);
@@ -3762,7 +3767,7 @@ test('continuing movement before 180ms cancels and resets the visual snap deadli
     tree = view.render(props);
     slider = findClass(tree, 'dsh-persistent-budget-slider');
     assert.equal(slider.props.value, 1);
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '30 分钟');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '30m');
     assert.equal(slider.props.disabled, false);
     assert.equal(clock.timeoutCount(), 0);
     assert.deepEqual(calls, []);
@@ -3795,15 +3800,15 @@ test('active input badge renders a transparent tier-colored infinity SVG with lo
   const css = exportedInputCss();
   const lucideInfinityPath = 'M12 12c-2-2.67-4-4-6-4a4 4 0 1 0 0 8c2 0 4-1.33 6-4Zm0 0c2 2.67 4 4 6 4a4 4 0 0 0 0-8c-2 0-4 1.33-6 4Z';
   const cases = [
-    [1, 30 * 60 * 1000, '30 分钟', '30m'],
-    [2, 60 * 60 * 1000, '1 小时', '1h'],
-    [3, 2 * 60 * 60 * 1000, '2 小时', '2h'],
-    [4, 4 * 60 * 60 * 1000, '4 小时', '4h'],
-    [5, 8 * 60 * 60 * 1000, '8 小时', '8h'],
-    [6, 12 * 60 * 60 * 1000, '12 小时', '12h'],
-    [7, 24 * 60 * 60 * 1000, '24 小时', '24h'],
-    [8, 3 * 24 * 60 * 60 * 1000, '3 天', '3d'],
-    [9, 7 * 24 * 60 * 60 * 1000, '7 天', '7d'],
+    [1, 30 * 60 * 1000, '30m', '30m'],
+    [2, 60 * 60 * 1000, '1h', '1h'],
+    [3, 2 * 60 * 60 * 1000, '2h', '2h'],
+    [4, 4 * 60 * 60 * 1000, '4h', '4h'],
+    [5, 8 * 60 * 60 * 1000, '8h', '8h'],
+    [6, 12 * 60 * 60 * 1000, '12h', '12h'],
+    [7, 24 * 60 * 60 * 1000, '24h', '24h'],
+    [8, 3 * 24 * 60 * 60 * 1000, '3d', '3d'],
+    [9, 7 * 24 * 60 * 60 * 1000, '7d', '7d'],
   ];
   for (const [tier, ms, zh, en] of cases) {
     const { InputBadge, mount } = setupComponents({ locale: 'zh-CN' });
@@ -3886,8 +3891,8 @@ test('input badge maps custom budgets to nearest tier, describes actual duration
   let badge = findClass(tree, 'dsh-persistent-corner-badge');
   assert.equal(badge.props['data-level'], '1');
   assert.equal(badge.props['data-paused'], 'true');
-  assert.equal(badge.props['aria-label'], 'Persistent 模式 Paused · 预算 45 分钟');
-  assert.equal(badge.props.title, 'Persistent 模式 Paused · 预算 45 分钟');
+  assert.equal(badge.props['aria-label'], 'Persistent 模式 Paused · 预算 45m');
+  assert.equal(badge.props.title, 'Persistent 模式 Paused · 预算 45m');
   assert.ok(findClass(tree, 'dsh-persistent-input-styles'));
 
   components = setupComponents({ locale: 'en-US' });
@@ -3910,7 +3915,7 @@ test('input badge maps custom budgets to nearest tier, describes actual duration
   });
   badge = findClass(tree, 'dsh-persistent-corner-badge');
   assert.equal(badge.props['data-level'], '7');
-  assert.equal(badge.props['aria-label'], 'Persistent 模式 On · 预算 24 小时');
+  assert.equal(badge.props['aria-label'], 'Persistent 模式 On · 预算 24h');
 });
 
 test('input badge effect marks the closest composer card and updates and cleans tier and paused attributes', () => {
@@ -4034,17 +4039,17 @@ test('a successful budget action fades a concise status reminder and auto-dismis
     assert.equal(live.props.role, 'status');
     assert.equal(live.props['aria-live'], 'polite');
     assert.equal(live.props['aria-atomic'], 'true');
-    assert.equal(textOf(live), 'Persistent 已开启 · 预算 2 小时');
+    assert.equal(textOf(live), 'Persistent 已开启 · 预算 2h');
     assert.equal(textOf(findClass(tree, 'dsh-persistent-reminder-icon')), '∞');
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-reminder-text')), 'Persistent 已开启 · 预算 2 小时');
-    assert.ok(!textOf(paneTree).includes('Persistent 已开启 · 预算 2 小时'));
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-reminder-text')), 'Persistent 已开启 · 预算 2h');
+    assert.ok(!textOf(paneTree).includes('Persistent 已开启 · 预算 2h'));
     assert.deepEqual(clock.timeoutDelays(), [2800]);
     assert.equal(clock.timeoutCount(), 1);
 
     clock.tick(2799);
     await flushAsync();
     tree = overlayView.render();
-    assert.equal(findClass(tree, 'dsh-persistent-reminder-text').children[0], 'Persistent 已开启 · 预算 2 小时');
+    assert.equal(findClass(tree, 'dsh-persistent-reminder-text').children[0], 'Persistent 已开启 · 预算 2h');
     clock.tick(1);
     await flushAsync();
     const cleared = overlayView.render();
@@ -4073,7 +4078,7 @@ test('every budget tier gets a concise reminder in the matching tier accent, inc
       await flushAsync();
       await flushAsync();
       const reminderTree = overlayView.render();
-      const option = ['30 分钟', '1 小时', '2 小时', '4 小时', '8 小时', '12 小时', '24 小时', '3 天', '7 天'][index - 1];
+      const option = ['30m', '1h', '2h', '4h', '8h', '12h', '24h', '3d', '7d'][index - 1];
       assert.equal(findClass(reminderTree, 'dsh-persistent-reminder-layer').props['data-tier'], String(index));
       assert.equal(findClass(reminderTree, 'dsh-persistent-reminder-layer').props.style['--dsh-pm-reminder-accent'], accents[index]);
       assert.equal(textOf(findClass(reminderTree, 'dsh-persistent-reminder-text')), `Persistent 已开启 · 预算 ${option}`);
@@ -4133,7 +4138,7 @@ test('budget updates, pause, resume, and Off each show their own reminder', asyn
     await flushAsync();
     await flushAsync();
     let reminder = overlayView.render();
-    assert.equal(textOf(findClass(reminder, 'dsh-persistent-reminder-text')), '预算已调整为 8 小时');
+    assert.equal(textOf(findClass(reminder, 'dsh-persistent-reminder-text')), '预算已调整为 8h');
     assert.equal(findClass(reminder, 'dsh-persistent-reminder-layer').props.style['--dsh-pm-reminder-accent'], '#c084fc');
 
     const runningEight = makePaneProps({
@@ -4198,7 +4203,7 @@ test('a new reminder restarts the fade cycle and the previous timer cannot dismi
     await flushAsync();
     reminder = overlayView.render();
     assert.equal(findClass(reminder, 'dsh-persistent-reminder-layer').props['data-tier'], '5');
-    assert.equal(textOf(findClass(reminder, 'dsh-persistent-reminder-text')), 'Persistent 已开启 · 预算 8 小时');
+    assert.equal(textOf(findClass(reminder, 'dsh-persistent-reminder-text')), 'Persistent 已开启 · 预算 8h');
     assert.equal(clock.timeoutCount(), 1);
     clock.tick(800);
     await flushAsync();
@@ -4471,7 +4476,7 @@ test('a newer log-derived projection wins over a stale local cache after a manua
     assert.equal(manualBadge.props['data-level'], '4');
     // The default locale follows navigator language: Windows here reports zh-CN
     // while the Ubuntu CI runner reports en-US. Accept either localized title.
-    assert.match(manualBadge.props.title, /^(?:Persistent 模式 On · 预算 4 小时|Persistent mode On · Budget 4h)$/u);
+    assert.match(manualBadge.props.title, /^(?:Persistent 模式 On · 预算 4h|Persistent mode On · Budget 4h)$/u);
     tree = summaryView.render(summaryProps);
     assert.equal(textOf(findClass(tree, 'dsh-persistent-summary-state')), 'On');
     await flushAsync();
@@ -4558,7 +4563,7 @@ test('switching the active session immediately clears a reminder owned by the pr
     await flushAsync();
     await flushAsync();
     let tree = overlayView.render();
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-reminder-text')), 'Persistent 已开启 · 预算 1 小时');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-reminder-text')), 'Persistent 已开启 · 预算 1h');
     assert.equal(clock.timeoutCount(), 1);
     badgeView.render({ sessionId: 'session-other', useProjection: () => makeInactiveMode() });
     tree = overlayView.render();

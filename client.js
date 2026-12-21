@@ -16,15 +16,15 @@ window.__ModuleLoader__.load({
     const PAUSE_COMMAND = '/persistent pause';
     const RESUME_COMMAND = '/persistent resume';
     const BUDGET_OPTIONS = [
-      { token: '30m', ms: 30 * 60 * 1000, zh: '30 分钟', en: '30m' },
-      { token: '1h', ms: 60 * 60 * 1000, zh: '1 小时', en: '1h' },
-      { token: '2h', ms: 2 * 60 * 60 * 1000, zh: '2 小时', en: '2h' },
-      { token: '4h', ms: 4 * 60 * 60 * 1000, zh: '4 小时', en: '4h' },
-      { token: '8h', ms: 8 * 60 * 60 * 1000, zh: '8 小时', en: '8h' },
-      { token: '12h', ms: 12 * 60 * 60 * 1000, zh: '12 小时', en: '12h' },
-      { token: '24h', ms: 24 * 60 * 60 * 1000, zh: '24 小时', en: '24h' },
-      { token: '3d', ms: 3 * 24 * 60 * 60 * 1000, zh: '3 天', en: '3d' },
-      { token: '7d', ms: 7 * 24 * 60 * 60 * 1000, zh: '7 天', en: '7d' },
+      { token: '30m', ms: 30 * 60 * 1000 },
+      { token: '1h', ms: 60 * 60 * 1000 },
+      { token: '2h', ms: 2 * 60 * 60 * 1000 },
+      { token: '4h', ms: 4 * 60 * 60 * 1000 },
+      { token: '8h', ms: 8 * 60 * 60 * 1000 },
+      { token: '12h', ms: 12 * 60 * 60 * 1000 },
+      { token: '24h', ms: 24 * 60 * 60 * 1000 },
+      { token: '3d', ms: 3 * 24 * 60 * 60 * 1000 },
+      { token: '7d', ms: 7 * 24 * 60 * 60 * 1000 },
     ];
     const BUDGETS = BUDGET_OPTIONS.map(option => option.token);
     const DEFAULT_BUDGET = '24h';
@@ -1331,7 +1331,7 @@ window.__ModuleLoader__.load({
       const strings = MESSAGES[language];
       const validTier = Number.isInteger(tier) && tier >= 1 && tier <= BUDGET_OPTIONS.length ? tier : 0;
       const option = validTier === 0 ? null : BUDGET_OPTIONS[validTier - 1];
-      const label = option === null ? '' : (language === 'zh' ? option.zh : option.en);
+      const label = option === null ? '' : option.token;
       let text;
       switch (action) {
         case 'on':
@@ -1373,26 +1373,26 @@ window.__ModuleLoader__.load({
       return REMINDER_ACCENTS[tier] ?? REMINDER_ACCENTS[0];
     }
 
-    function formatBudgetMs(ms, language) {
+    function formatBudgetMs(ms) {
       if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) {
-        return language === 'zh' ? '未知' : 'Unknown';
+        return '—';
       }
       let remaining = Math.round(ms / 1000) * 1000;
       const units = [
-        { ms: 24 * 60 * 60 * 1000, zh: '天', en: 'd' },
-        { ms: 60 * 60 * 1000, zh: '小时', en: 'h' },
-        { ms: 60 * 1000, zh: '分钟', en: 'm' },
-        { ms: 1000, zh: '秒', en: 's' },
+        { ms: 24 * 60 * 60 * 1000, suffix: 'd' },
+        { ms: 60 * 60 * 1000, suffix: 'h' },
+        { ms: 60 * 1000, suffix: 'm' },
+        { ms: 1000, suffix: 's' },
       ];
       const parts = [];
       for (const unit of units) {
         const count = Math.floor(remaining / unit.ms);
         if (count <= 0) continue;
-        parts.push(language === 'zh' ? `${count} ${unit.zh}` : `${count}${unit.en}`);
+        parts.push(`${count}${unit.suffix}`);
         remaining -= count * unit.ms;
       }
-      if (parts.length === 0) return language === 'zh' ? '0 秒' : '0s';
-      return parts.join(' ');
+      if (parts.length === 0) return '0s';
+      return parts.join('');
     }
 
     function formatCountdown(remainingMs) {
@@ -1568,10 +1568,10 @@ window.__ModuleLoader__.load({
           : null;
         if (ms !== null) {
           const exact = !budget.isCustom ? BUDGET_OPTIONS[tier - 1] : null;
-          budgetLabel = exact ? (language === 'zh' ? exact.zh : exact.en) : formatBudgetMs(ms, language);
+          budgetLabel = exact ? exact.token : formatBudgetMs(ms);
         } else {
           const fallback = BUDGET_OPTIONS[Math.max(0, tier - 1)] ?? BUDGET_OPTIONS[DEFAULT_BUDGET_INDEX - 1];
-          budgetLabel = language === 'zh' ? fallback.zh : fallback.en;
+          budgetLabel = fallback.token;
         }
       }
       const stateLabel = paused ? strings.paused : strings.on;
@@ -2043,10 +2043,10 @@ window.__ModuleLoader__.load({
       if (shownIndex === 0) {
         budgetValueText = strings.off;
       } else if (active && shownIsCustom && currentBudget.budgetMs !== null) {
-        budgetValueText = formatBudgetMs(currentBudget.budgetMs, language);
+        budgetValueText = formatBudgetMs(currentBudget.budgetMs);
       } else {
         const option = BUDGET_OPTIONS[shownIndex - 1];
-        budgetValueText = language === 'zh' ? option.zh : option.en;
+        budgetValueText = option.token;
       }
       const describedBy = error ? `${descriptionId} ${errorId}` : descriptionId;
       const permissionNote = strings.permissionNote(permissions?.currentValue ?? strings.permissionUnknown);
@@ -2070,12 +2070,11 @@ window.__ModuleLoader__.load({
         cursor: disabled ? 'default' : 'pointer',
         opacity: disabled ? '0.5' : '1',
       };
-      // Tick labels follow the active display language. Chinese uses compact
-      // localized units (30分钟 … 7天) instead of leaking raw command tokens.
+      // Budget labels use the same compact m/h/d notation in every language.
       const tickItems = [
         { label: strings.off, index: 0 },
         ...BUDGET_OPTIONS.map((option, index) => ({
-          label: language === 'zh' ? option.zh.replaceAll(' ', '') : option.en,
+          label: option.token,
           index: index + 1,
         })),
       ];

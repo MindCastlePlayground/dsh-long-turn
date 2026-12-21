@@ -1,6 +1,6 @@
 {
   "name": "dsh-persistent-mode",
-  "version": "0.11.2",
+  "version": "0.11.3",
   "description": "Persistent mode for DSH Desktop: an opt-in reasoning mode that keeps working toward your goal until done or out of budget.",
   "license": "MIT",
   "author": "DSH Persistent Mode Contributors",
