@@ -4,6 +4,12 @@
   "description": "Time-limited, resumable goals for DSH Desktop and Web with checkpoints and interruptible waits.",
   "license": "MIT",
   "author": "DSH Persistent Mode Contributors",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MindCastlePlayground/dsh-persistent-mode.git"
+  },
+  "homepage": "https://github.com/MindCastlePlayground/dsh-persistent-mode#readme",
+  "bugs": "https://github.com/MindCastlePlayground/dsh-persistent-mode/issues",
   "private": true,
   "keywords": [
     "dsh",

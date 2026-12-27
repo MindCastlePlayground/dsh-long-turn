@@ -1,12 +1,12 @@
 # 持续模式 · Persistent
 
-[English](README.en.md) · [MIT](LICENSE)
+[下载安装包](https://github.com/MindCastlePlayground/dsh-persistent-mode/releases) · [English](README.en.md) · [MIT](LICENSE)
 
 在 DSH 的模型菜单里给当前会话设一个时限。下一条消息会成为持续目标。DSH 在当前轮次结束后检查目标，未完成时自动发起下一轮。可以中途补充要求、暂停计时、唤醒等待或关闭模式。
 
 ## 开始使用
 
-1. 在 DSH 的插件管理器中选择本地插件目录，或使用本版安装包。包名与多个社区版本相同，请只启用一份。直接按名称从 npm 安装可能会得到其他作者的版本。
+1. 从 [GitHub Releases](https://github.com/MindCastlePlayground/dsh-persistent-mode/releases) 下载附件里的 `dsh-persistent-mode-*.tgz`，在 DSH 插件管理器中安装。也可以选择本地插件目录。多个社区版本使用同一包名，请只启用一份。直接按名称从 npm 安装可能会得到其他作者的版本。
 2. 打开会话底部的模型菜单，选择 **Persistent 模式**。把预算滑块从「关」移到所需时长。滑块支持方向键，Home 键关闭。开启后，输入框旁会出现 ∞。
 3. 发送具体任务，写明完成条件。例如「修复 CSV 导出时引号转义错误。补一个含引号的样例，运行导出测试，通过后总结改动。」
 4. 等待外部任务时，打开面板查看原因和倒计时。点击「立即唤醒」或发送新消息可提前结束等待，模型会重新检查当前结果。

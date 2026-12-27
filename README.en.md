@@ -1,12 +1,12 @@
 # Persistent mode for DSH
 
-[简体中文](README.md) · [MIT](LICENSE)
+[Download](https://github.com/MindCastlePlayground/dsh-persistent-mode/releases) · [简体中文](README.md) · [MIT](LICENSE)
 
 Set a time limit in the model menu and send your goal. DSH can keep working in the same session across native Goal rounds. Steer the task by sending another message. The plugin keeps your chosen model, reasoning setting and approval policy.
 
 ## Install and run
 
-Use this local bundle directory or its packaged tarball in the DSH plugin manager. Several projects use the same package name. Enable only one version. The standard Desktop or Web preset needs Goals, the Goal Round Driver, Goal tools and the model menu.
+Download the `dsh-persistent-mode-*.tgz` asset from [GitHub Releases](https://github.com/MindCastlePlayground/dsh-persistent-mode/releases). Install it in the DSH plugin manager or select the local plugin directory. Several projects use the same package name. Enable only one version. The standard Desktop or Web preset needs Goals, the Goal Round Driver, Goal tools and the model menu.
 
 Open **Persistent mode** in the model menu. Drag the slider from Off or use the arrow keys. The next request becomes the goal. The panel shows the remaining time, rounds and any pending wait. **Wake now** interrupts a wait. **Pause** freezes the clock. **Resume** continues the same goal. Home on the slider turns the mode off.
 
