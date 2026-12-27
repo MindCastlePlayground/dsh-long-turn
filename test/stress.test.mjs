@@ -870,7 +870,7 @@ test('restoreSuspended restores 20 mixed sessions with exact resumes, skips, sna
   const clock = createClock(NOW)
   const runtime = new PersistentRuntime(
     env.ctx,
-    { stateRoot: root, wrapUpBefore: '0s', defaultBudget: '1h' },
+    { stateRoot: root, autoResumeAfterRestart: true, wrapUpBefore: '0s', defaultBudget: '1h' },
     clockDeps(clock),
   )
   t.after(() => runtime.dispose())
@@ -965,7 +965,7 @@ test('two concurrent restoreSuspended calls on one runtime restore every session
   const clock = createClock(NOW)
   const runtime = new PersistentRuntime(
     env.ctx,
-    { stateRoot: root, wrapUpBefore: '0s', defaultBudget: '1h' },
+    { stateRoot: root, autoResumeAfterRestart: true, wrapUpBefore: '0s', defaultBudget: '1h' },
     clockDeps(clock),
   )
   t.after(() => runtime.dispose())
@@ -1109,7 +1109,7 @@ test('three runtimes with independent store roots restore concurrently without c
 
     const runtime = new PersistentRuntime(
       env.ctx,
-      { stateRoot: root, wrapUpBefore: '0s', defaultBudget: '1h' },
+      { stateRoot: root, autoResumeAfterRestart: true, wrapUpBefore: '0s', defaultBudget: '1h' },
       clockDeps(clock),
     )
     t.after(() => runtime.dispose())
@@ -1250,7 +1250,7 @@ test('watchFile handles concurrent waiters across sessions and leaves no waiter 
   const live = new Set()
   const runtime = new PersistentRuntime(
     env.ctx,
-    { stateRoot: root, wrapUpBefore: '0s', defaultBudget: '1h', watchIntervalMs: 20 },
+    { stateRoot: root, autoResumeAfterRestart: true, wrapUpBefore: '0s', defaultBudget: '1h', watchIntervalMs: 20 },
     {
       setTimeout(callback, delay) {
         let handle = null

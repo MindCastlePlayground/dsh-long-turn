@@ -221,34 +221,6 @@ function createEffectHost() {
   };
 }
 
-function modelSelectionProjection(current) {
-  return {
-    next: current ? { ...current } : null,
-    lastUsed: current ? { ...current } : null,
-  };
-}
-
-function makeSessionListSnapshot(state, mode) {
-  const values = { modelSelection: modelSelectionProjection(state.current) };
-  if (mode !== undefined) values.persistentMode = mode;
-  return {
-    ids: [SESSION_ID],
-    byId: {
-      [SESSION_ID]: {
-        id: SESSION_ID,
-        displayTitle: 'Persistent test',
-        running: false,
-        blank: false,
-        updatedAt: 0,
-      },
-    },
-    phase: 'ready',
-    projectionsBySession: {
-      [SESSION_ID]: { values, state: 'ready', error: null },
-    },
-  };
-}
-
 function makeDefaultState() {
   return {
     current: { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'low' },
@@ -539,136 +511,6 @@ function createFakeComposerCard() {
   };
 }
 
-function setupGuard({
-  state = makeDefaultState(),
-  mode = { active: false },
-  selectImpl,
-  executeImpl,
-  fetch: fetchImpl,
-  sessions: sessionsOverride,
-} = {}) {
-  const { React } = createTestReact();
-  const { client, required } = loadClient(React);
-  assert.deepEqual(required, ['react']);
-  const recording = createRecordingSlots();
-  const effectHost = createEffectHost();
-  const selectCalls = [];
-  const executeCalls = [];
-  const directoryForCalls = [];
-  const directoryStore = createMockStore({ ...state });
-  const sessionsList = createMockStore(makeSessionListSnapshot(state, mode));
-  const sessionBinding = { sessionId: SESSION_ID };
-
-  const updateModelSelection = (current) => {
-    const snapshot = sessionsList.getSnapshot();
-    const previous = snapshot.projectionsBySession[SESSION_ID]
-      ?? { values: {}, state: 'ready', error: null };
-    sessionsList.set({
-      ...snapshot,
-      projectionsBySession: {
-        ...snapshot.projectionsBySession,
-        [SESSION_ID]: {
-          ...previous,
-          values: {
-            ...(previous.values ?? {}),
-            modelSelection: modelSelectionProjection(current),
-          },
-        },
-      },
-    });
-  };
-
-  const setMode = (nextMode) => {
-    const snapshot = sessionsList.getSnapshot();
-    const previous = snapshot.projectionsBySession[SESSION_ID]
-      ?? { values: {}, state: 'ready', error: null };
-    const values = {
-      ...(previous.values ?? {}),
-      modelSelection: modelSelectionProjection(directoryStore.getSnapshot().current),
-    };
-    if (nextMode === undefined) delete values.persistentMode;
-    else values.persistentMode = nextMode;
-    sessionsList.set({
-      ...snapshot,
-      projectionsBySession: {
-        ...snapshot.projectionsBySession,
-        [SESSION_ID]: { ...previous, values },
-      },
-    });
-  };
-
-  const setCurrent = (current) => {
-    directoryStore.set({ ...directoryStore.getSnapshot(), current });
-    updateModelSelection(directoryStore.getSnapshot().current);
-  };
-
-  const helpers = { setMode, setCurrent, directoryStore, sessionsList };
-  const directory = {
-    store: directoryStore,
-    select: async (selection) => {
-      selectCalls.push(selection);
-      if (selectImpl) return await selectImpl(selection, helpers);
-      const current = {
-        provider: selection.provider,
-        model: selection.model,
-        ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
-      };
-      setCurrent(current);
-      return { ok: true };
-    },
-  };
-
-  const ctx = {
-    slots: recording.slots,
-    remote: {
-      commands: {
-        execute: async (...args) => {
-          executeCalls.push(args);
-          if (executeImpl) return await executeImpl(...args, helpers);
-          return { ok: true, value: { result: { kind: 'success', text: 'ok' } } };
-        },
-      },
-    },
-    sessions: {
-      list: sessionsList,
-      binding(sessionId) {
-        return sessionId === SESSION_ID ? sessionBinding : undefined;
-      },
-    },
-    modelDirectories: {
-      directoryFor(sessionId) {
-        directoryForCalls.push(sessionId);
-        return directory;
-      },
-    },
-    effect: effectHost.effect,
-  };
-  if (fetchImpl) ctx.fetch = fetchImpl;
-  if (sessionsOverride) Object.assign(ctx.sessions, sessionsOverride);
-  client.apply(ctx);
-  const pane = recording.get('conversation.input.model.pane', 'persistent-mode');
-  assert.ok(pane, 'persistent-mode pane was not registered');
-  const injected = pane.options.inject(SESSION_ID);
-  return {
-    client,
-    ctx,
-    recording,
-    directory,
-    directoryStore,
-    sessionsList,
-    selectCalls,
-    executeCalls,
-    directoryForCalls,
-    setMode,
-    setCurrent,
-    dispose: effectHost.dispose,
-    setPersistent: injected.setPersistent,
-    pausePersistent: injected.pausePersistent,
-    resumePersistent: injected.resumePersistent,
-    updatePersistentBudget: injected.updatePersistentBudget,
-  };
-}
-
 test('client.js is a ModuleLoader bundle that only requires react', () => {
   const source = readClientSource();
   assert.match(source, /window\.__ModuleLoader__\.load\s*\(\s*\{/);
@@ -739,16 +581,9 @@ test('client.js contains the required slot wiring, controls, state, and commands
     'goal',
     'deadlineAt',
     'paused',
-    'modelDirectories',
-    'directoryFor',
-    'directory.select',
-    'reasoningEffort',
     'reportFailure',
     'dismiss',
-    'sessions.list.subscribe',
-    'directory.store.subscribe',
     'ctx.effect',
-    'console.warn',
     'aria-valuetext',
     'data-composer-card',
     'data-dsh-persistent-active',
@@ -772,7 +607,7 @@ test('client.js contains the required slot wiring, controls, state, and commands
   ]) {
     assert.ok(source.includes(literal), `missing client.js literal: ${literal}`);
   }
-  assert.ok(source.includes('拖动预算滑块开启或调整预算；激活期间守护当前模型最高可用推理档，关闭或完成后恢复此前档位；可随时暂停或继续；可能显著增加 token 用量。'));
+  assert.ok(source.includes('拖动滑块设置时限，下一条消息将成为持续目标。沿用当前模型和推理档位，自动续跑会增加用量。'));
   assert.doesNotMatch(source, /固定使用当前模型|锁定(?:当前模型|最高)/);
   assert.doesNotMatch(source, /role\s*:\s*['"]switch['"]|role\s*:\s*['"]radio['"]/);
   assert.match(source, /type\s*:\s*['"]range['"]/);
@@ -781,8 +616,7 @@ test('client.js contains the required slot wiring, controls, state, and commands
   assert.match(source, /step\s*:\s*['"]0\.01['"]/);
   assert.match(source, /role\s*:\s*['"]menuitem['"]/);
   assert.match(source, /order\s*:\s*20/);
-  assert.match(source, /e\.id\s*!==\s*['"]off['"]/);
-  assert.match(source, /e\.id\s*===\s*['"]max['"]/);
+  assert.doesNotMatch(source, /directory\.select|reasoningEffort|modelDirectories/);
   assert.match(source, /persistentMode[\s\S]*permissions|permissions[\s\S]*persistentMode/);
 });
 
@@ -904,7 +738,7 @@ test('pane injects the exported stylesheet and marks every decorative slider lay
   assert.equal(slider.props.step, '0.01');
   assert.equal(slider.props.value, 0);
   assert.equal(slider.props['aria-label'], '预算滑块');
-  assert.equal(slider.props['aria-valuetext'], 'Off');
+  assert.equal(slider.props['aria-valuetext'], '关');
 });
 
 test('persistent input CSS maps nine animated card tiers to the exact slider palettes', () => {
@@ -1141,7 +975,7 @@ test('factory exports services and apply registers model-menu, input-right badge
   const { React } = createTestReact();
   const { definition, client } = loadClient(React);
   assert.equal(definition.id, 'dsh-persistent-mode');
-  assert.deepEqual([...client.inject], ['slots', 'remote', 'remote.commands', 'sessions', 'modelDirectories']);
+  assert.deepEqual([...client.inject], ['slots', 'remote', 'remote.commands', 'sessions']);
   assert.equal(typeof client.apply, 'function');
 
   const recording = createRecordingSlots();
@@ -1251,14 +1085,14 @@ test('summary renders the standard Off menuitem and opens the pane', () => {
   const chevron = findClass(button, 'dsh-persistent-summary-chevron');
   assert.equal(textOf(label), 'Persistent 模式');
   assert.equal(label.props.style.flex, '1');
-  assert.equal(textOf(state), 'Off');
+  assert.equal(textOf(state), '关');
   assert.equal(state.props.style.color, 'var(--dsw-alias-label-tertiary, #9ca3af)');
   assert.equal(textOf(chevron), '›');
   assert.equal(chevron.props['aria-hidden'], true);
   assert.equal(chevron.props.style.fontSize, '12px');
   assert.equal(chevron.props.style.color, 'var(--dsw-alias-label-tertiary, #9ca3af)');
-  assert.equal(button.props['aria-label'], 'Persistent 模式 Off');
-  assert.equal(textOf(button), 'Persistent 模式Off›');
+  assert.equal(button.props['aria-label'], 'Persistent 模式 关');
+  assert.equal(textOf(button), 'Persistent 模式关›');
   assert.doesNotMatch(textOf(button), /∞/);
   assert.equal(findAll(button, (node) => node.props?.className === 'dsh-persistent-status-dot').length, 0);
   button.props.onClick();
@@ -1292,9 +1126,9 @@ test('summary shows On and Paused with tertiary values, chevron, and proper lock
     openPane() {},
   });
   let button = findOne(tree, (node) => node.type === 'button', 'summary button');
-  assert.equal(textOf(findClass(button, 'dsh-persistent-summary-state')), 'On');
+  assert.equal(textOf(findClass(button, 'dsh-persistent-summary-state')), '已开启');
   assert.equal(findClass(button, 'dsh-persistent-summary-state').props.style.color, 'var(--dsw-alias-label-tertiary, #9ca3af)');
-  assert.equal(button.props['aria-label'], 'Persistent 模式 On');
+  assert.equal(button.props['aria-label'], 'Persistent 模式 已开启');
   assert.equal(textOf(findClass(button, 'dsh-persistent-summary-chevron')), '›');
 
   tree = view.render({
@@ -1304,9 +1138,9 @@ test('summary shows On and Paused with tertiary values, chevron, and proper lock
     openPane() {},
   });
   button = findOne(tree, (node) => node.type === 'button', 'summary button');
-  assert.equal(textOf(findClass(button, 'dsh-persistent-summary-state')), 'Paused');
+  assert.equal(textOf(findClass(button, 'dsh-persistent-summary-state')), '已暂停');
   assert.equal(findClass(button, 'dsh-persistent-summary-state').props.style.color, 'var(--dsw-alias-label-tertiary, #9ca3af)');
-  assert.equal(button.props['aria-label'], 'Persistent 模式 Paused');
+  assert.equal(button.props['aria-label'], 'Persistent 模式 已暂停');
 
   tree = view.render({
     sessionId: SESSION_ID,
@@ -1358,14 +1192,14 @@ test('pane renders standard Off row, budget slider, description, and permissions
   const text = textOf(tree);
   assert.ok(!text.includes('∞'));
   assert.equal(textOf(findClass(tree, 'dsh-persistent-title')), 'Persistent 模式');
-  assert.equal(textOf(findClass(tree, 'dsh-persistent-status-label')), 'Off');
+  assert.equal(textOf(findClass(tree, 'dsh-persistent-status-label')), '关');
   assert.equal(findClass(tree, 'dsh-persistent-status-label').props.style.color, 'var(--dsw-alias-label-tertiary, #9ca3af)');
-  assert.ok(text.includes('拖动预算滑块开启或调整预算；激活期间守护当前模型最高可用推理档，关闭或完成后恢复此前档位；可随时暂停或继续；可能显著增加 token 用量。'));
-  assert.ok(text.includes('当前权限：workspace-write · Persistent 不改变权限与审批设置'));
+  assert.ok(text.includes('拖动滑块设置时限，下一条消息将成为持续目标。沿用当前模型和推理档位，自动续跑会增加用量。'));
+  assert.ok(text.includes('当前权限 · 工作区内修改'));
   assert.equal(findAll(tree, (node) => node.props?.role === 'switch' || node.props?.role === 'radio').length, 0);
   assert.equal(findAll(tree, (node) => node.props?.className === 'dsh-persistent-actions').length, 0);
   assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-label')), '预算');
-  assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), 'Off');
+  assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '关');
   const slider = findClass(tree, 'dsh-persistent-budget-slider');
   assert.equal(slider.type, 'input');
   assert.equal(slider.props.type, 'range');
@@ -1375,7 +1209,7 @@ test('pane renders standard Off row, budget slider, description, and permissions
   assert.equal(slider.props.value, 0);
   assert.equal(slider.props.disabled, false);
   assert.equal(slider.props['aria-label'], '预算滑块');
-  assert.equal(slider.props['aria-valuetext'], 'Off');
+  assert.equal(slider.props['aria-valuetext'], '关');
   assert.equal(typeof slider.props.onChange, 'function');
   assert.equal(typeof slider.props.onInput, 'function');
   assert.equal(typeof slider.props.onPointerUp, 'function');
@@ -1385,7 +1219,7 @@ test('pane renders standard Off row, budget slider, description, and permissions
   assert.equal(slider.props.style.width, '100%');
   assert.equal(slider.props.style.accentColor, 'var(--dsw-alias-brand-primary, #6366f1)');
   const ticks = findAll(tree, (node) => node.props?.className === 'dsh-persistent-budget-tick');
-  assert.deepEqual(ticks.map((tick) => textOf(tick)), ['Off', '30m', '1h', '2h', '4h', '8h', '12h', '24h', '3d', '7d']);
+  assert.deepEqual(ticks.map((tick) => textOf(tick)), ['关', '30m', '1h', '2h', '4h', '8h', '12h', '24h', '3d', '7d']);
   assert.equal(ticks[0].props.style.fontWeight, 600);
   assert.equal(ticks[0].props.style.color, 'var(--dsw-alias-label-primary, #e5e7eb)');
   assert.equal(ticks[1].props.style.fontWeight, 400);
@@ -1473,9 +1307,9 @@ test('pane shows On and disables slider and actions when locked with unknown per
       return undefined;
     },
   });
-  assert.ok(textOf(tree).includes('当前权限：未知 · Persistent 不改变权限与审批设置'));
+  assert.ok(textOf(tree).includes('当前权限 · 未知'));
   const status = findClass(tree, 'dsh-persistent-status-label');
-  assert.equal(textOf(status), 'On');
+  assert.equal(textOf(status), '已开启');
   assert.equal(status.props.style.color, 'var(--dsw-alias-label-tertiary, #9ca3af)');
   assert.equal(findClass(tree, 'dsh-persistent-budget-slider').props.disabled, true);
   assert.equal(findClass(tree, 'dsh-persistent-pause').props.disabled, true);
@@ -1504,7 +1338,7 @@ test('pane dragging the slider to Off while active calls setPersistent(false) an
     tree = view.render(props);
     slider = findClass(tree, 'dsh-persistent-budget-slider');
     assert.equal(slider.props.value, 0);
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), 'Off');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '关');
     slider.props.onPointerUp();
     await flushAsync();
     assert.deepEqual(requested, [[false]]);
@@ -1607,7 +1441,7 @@ test('pane failed budget commit restores the draft and keeps the error visible',
     const alert = findOne(tree, (node) => node.props?.role === 'alert', 'visible error alert');
     assert.match(textOf(alert), /预算格式无效/);
     assert.equal(findClass(tree, 'dsh-persistent-budget-slider').props.value, 0);
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), 'Off');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '关');
     assert.equal(findClass(tree, 'dsh-persistent-budget-slider').props.disabled, false);
   } finally {
     clock.restore();
@@ -1657,154 +1491,20 @@ test('pane budget update rejection restores the current slot and reports a visib
   }
 });
 
-test('enabling selects max over later efforts before executing the default-budget enable command', async () => {
-  const harness = setupToggle();
-  const result = await harness.setPersistent(true);
-  assert.deepEqual(result, { ok: true });
-  assert.deepEqual(harness.directoryForCalls, [SESSION_ID]);
-  assert.deepEqual(harness.selectCalls, [
-    { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'max' },
-  ]);
-  assert.equal(harness.executeCalls.length, 1);
-  assert.deepEqual(harness.executeCalls[0], [SESSION_ID, '/persistent on 24h', []]);
+test('enabling works without a reasoning catalog and leaves the selection untouched', async () => {
+  for (const includeModelDirectories of [true, false]) {
+    const h = setupToggle({ includeModelDirectories });
+    assert.deepEqual(await h.setPersistent(true), { ok: true });
+    assert.deepEqual(h.executeCalls, [[SESSION_ID, '/persistent on 24h', []]]);
+    assert.deepEqual(h.directoryForCalls, []);
+    assert.deepEqual(h.selectCalls, []);
+  }
 });
 
-test('enabling falls back to the last non-off effort when max is absent', async () => {
-  const state = makeDefaultState();
-  state.groups[1].models[0].reasoning.efforts = [
-    { id: 'high' },
-    { id: 'low' },
-    { id: 'off' },
-  ];
-  const harness = setupToggle({ state });
-  const result = await harness.setPersistent(true);
-  assert.deepEqual(result, { ok: true });
-  assert.deepEqual(harness.selectCalls[0], {
-    provider: 'deepseek',
-    model: 'deepseek-chat',
-    reasoningEffort: 'low',
-  });
-});
-
-test('enabling returns an error when the model directory service is unavailable', async () => {
-  const harness = setupToggle({ includeModelDirectories: false });
-  const result = await harness.setPersistent(true);
-  assert.deepEqual(result, { ok: false, error: 'model selection service is unavailable' });
-  assert.equal(harness.selectCalls.length, 0);
-  assert.equal(harness.executeCalls.length, 0);
-});
-
-test('enabling rejects a directory without a current selection', async () => {
-  const state = { current: null, groups: [] };
-  const harness = setupToggle({ state });
-  const result = await harness.setPersistent(true);
-  assert.equal(result.ok, false);
-  assert.equal(result.error, '当前会话尚未选择模型');
-  assert.equal(harness.selectCalls.length, 0);
-  assert.equal(harness.executeCalls.length, 0);
-});
-
-test('enabling rejects a current selection missing from the provider catalog', async () => {
-  const state = makeDefaultState();
-  state.groups[1].models = [];
-  const harness = setupToggle({ state });
-  const result = await harness.setPersistent(true);
-  assert.equal(result.ok, false);
-  assert.equal(result.error, '当前模型不在可用模型目录中');
-  assert.equal(harness.selectCalls.length, 0);
-  assert.equal(harness.executeCalls.length, 0);
-});
-
-test('enabling refuses a model with only an off reasoning effort', async () => {
-  const state = makeDefaultState();
-  state.groups[1].models[0].reasoning.efforts = [{ id: 'off' }];
-  const harness = setupToggle({ state });
-  const result = await harness.setPersistent(true);
-  assert.deepEqual(result, { ok: false, error: '当前模型没有可用的推理档' });
-  assert.equal(harness.selectCalls.length, 0);
-  assert.equal(harness.executeCalls.length, 0);
-});
-
-test('enabling stops when the reasoning selection fails', async () => {
-  const harness = setupToggle({
-    select: async () => ({ ok: false, error: { code: 'denied', message: 'selection denied' } }),
-  });
-  const result = await harness.setPersistent(true);
-  assert.deepEqual(result, { ok: false, error: 'selection denied' });
-  assert.equal(harness.selectCalls.length, 1);
-  assert.equal(harness.executeCalls.length, 0);
-});
-
-test('enabling rolls the effort back when command admission fails', async () => {
-  const harness = setupToggle({
-    execute: async () => ({ ok: false, error: { code: 'session/denied', message: 'command admission denied' } }),
-  });
-  const result = await harness.setPersistent(true);
-  assert.deepEqual(result, { ok: false, error: 'command admission denied' });
-  assert.deepEqual(harness.selectCalls, [
-    { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'max' },
-    { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'low' },
-  ]);
-  assert.equal(harness.executeCalls.length, 1);
-});
-
-test('enabling rolls the effort back when the command result is an error', async () => {
-  const harness = setupToggle({
-    execute: async () => ({ ok: true, value: { result: { kind: 'error', text: 'goal already exists' } } }),
-  });
-  const result = await harness.setPersistent(true);
-  assert.deepEqual(result, { ok: false, error: 'goal already exists' });
-  assert.equal(harness.selectCalls.length, 2);
-  assert.deepEqual(harness.selectCalls[1], {
-    provider: 'deepseek',
-    model: 'deepseek-chat',
-    reasoningEffort: 'low',
-  });
-});
-
-test('enabling rolls back without an explicit effort when none was saved', async () => {
-  const state = makeDefaultState();
-  delete state.current.reasoningEffort;
-  const harness = setupToggle({
-    state,
-    execute: async () => ({ ok: true, value: { result: { kind: 'error', text: 'cannot start' } } }),
-  });
-  const result = await harness.setPersistent(true);
-  assert.deepEqual(result, { ok: false, error: 'cannot start' });
-  assert.equal(harness.selectCalls.length, 2);
-  assert.deepEqual(harness.selectCalls[1], {
-    provider: 'deepseek',
-    model: 'deepseek-chat',
-  });
-});
-
-test('enabling rolls back when executing the command throws', async () => {
-  const harness = setupToggle({
-    execute: async () => {
-      throw new Error('transport exploded');
-    },
-  });
-  const result = await harness.setPersistent(true);
-  assert.deepEqual(result, { ok: false, error: 'transport exploded' });
-  assert.equal(harness.selectCalls.length, 2);
-  assert.deepEqual(harness.selectCalls[1], {
-    provider: 'deepseek',
-    model: 'deepseek-chat',
-    reasoningEffort: 'low',
-  });
-});
-
-test('enabling catches directory exceptions and returns their message', async () => {
-  const harness = setupToggle({
-    modelDirectories: {
-      directoryFor() {
-        throw new Error('session has no binding');
-      },
-    },
-  });
-  const result = await harness.setPersistent(true);
-  assert.deepEqual(result, { ok: false, error: 'session has no binding' });
-  assert.equal(harness.executeCalls.length, 0);
+test('a rejected enable reports the host failure without changing effort', async () => {
+  const h = setupToggle({ execute: async () => { throw new Error('Host offline'); } });
+  assert.deepEqual(await h.setPersistent(true), { ok: false, error: 'Host offline' });
+  assert.deepEqual(h.selectCalls, []);
 });
 
 test('enabling does not execute the command for an unknown or malformed command', async () => {
@@ -1814,7 +1514,7 @@ test('enabling does not execute the command for an unknown or malformed command'
   const result = await harness.setPersistent(true);
   assert.equal(result.ok, false);
   assert.match(result.error, /unknown|malformed/i);
-  assert.equal(harness.selectCalls.length, 2);
+  assert.equal(harness.selectCalls.length, 0);
 });
 
 test('disabling directly executes /persistent off without touching the model directory', async () => {
@@ -1842,581 +1542,6 @@ test('disabling surfaces command admission failures', async () => {
   });
   const result = await harness.setPersistent(false);
   assert.deepEqual(result, { ok: false, error: 'host is offline' });
-});
-
-function makeStateWithAlternateModel() {
-  const state = makeDefaultState();
-  state.groups[1].models.push({
-    id: 'deepseek-reasoner',
-    name: 'DeepSeek Reasoner',
-    reasoning: {
-      efforts: [{ id: 'off' }, { id: 'medium' }, { id: 'high' }],
-    },
-  });
-  return state;
-}
-
-test('guard ignores unavailable projections then enforces max when active', async () => {
-  const harness = setupGuard({ mode: undefined });
-  await flushAsync();
-  assert.equal(harness.selectCalls.length, 0);
-  assert.ok(harness.directoryForCalls.includes(SESSION_ID));
-
-  harness.setMode({});
-  await flushAsync();
-  assert.equal(harness.selectCalls.length, 0);
-
-  harness.setMode({ active: true });
-  await flushAsync();
-  assert.deepEqual(harness.selectCalls, [
-    { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'max' },
-  ]);
-  assert.equal(harness.directoryStore.getSnapshot().current.reasoningEffort, 'max');
-});
-
-test('guard corrects a manual downshift while preserving the first baseline', async () => {
-  const harness = setupGuard({ mode: { active: true } });
-  await flushAsync();
-  assert.equal(harness.selectCalls.length, 1);
-  assert.equal(harness.directoryStore.getSnapshot().current.reasoningEffort, 'max');
-
-  harness.setCurrent({
-    provider: 'deepseek',
-    model: 'deepseek-chat',
-    reasoningEffort: 'high',
-  });
-  await flushAsync();
-  assert.equal(harness.selectCalls.length, 2);
-  assert.deepEqual(harness.selectCalls[1], {
-    provider: 'deepseek',
-    model: 'deepseek-chat',
-    reasoningEffort: 'max',
-  });
-  assert.equal(harness.directoryStore.getSnapshot().current.reasoningEffort, 'max');
-
-  harness.setMode({ active: false });
-  await flushAsync();
-  assert.equal(harness.selectCalls.length, 3);
-  assert.deepEqual(harness.selectCalls[2], {
-    provider: 'deepseek',
-    model: 'deepseek-chat',
-    reasoningEffort: 'low',
-  });
-  assert.equal(harness.directoryStore.getSnapshot().current.reasoningEffort, 'low');
-});
-
-test('guard restores an explicit High baseline when persistentMode turns inactive', async () => {
-  const state = makeDefaultState();
-  state.current.reasoningEffort = 'high';
-  const harness = setupGuard({ state, mode: { active: true } });
-  await flushAsync();
-  assert.deepEqual(harness.selectCalls, [
-    { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'max' },
-  ]);
-
-  harness.setMode({ active: false });
-  await flushAsync();
-  assert.deepEqual(harness.selectCalls, [
-    { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'max' },
-    { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'high' },
-  ]);
-  assert.equal(harness.directoryStore.getSnapshot().current.reasoningEffort, 'high');
-
-  harness.setMode({ active: false });
-  await flushAsync();
-  assert.equal(harness.selectCalls.length, 2);
-});
-
-test('guard enforces the highest effort of a newly selected model while active', async () => {
-  const harness = setupGuard({ state: makeStateWithAlternateModel(), mode: { active: true } });
-  await flushAsync();
-  assert.deepEqual(harness.selectCalls, [
-    { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'max' },
-  ]);
-
-  harness.setCurrent({
-    provider: 'deepseek',
-    model: 'deepseek-reasoner',
-    reasoningEffort: 'medium',
-  });
-  await flushAsync();
-  assert.deepEqual(harness.selectCalls[1], {
-    provider: 'deepseek',
-    model: 'deepseek-reasoner',
-    reasoningEffort: 'high',
-  });
-  assert.equal(harness.directoryStore.getSnapshot().current.model, 'deepseek-reasoner');
-  assert.equal(harness.directoryStore.getSnapshot().current.reasoningEffort, 'high');
-});
-
-test('guard discards a baseline without restoring it on a different model', async () => {
-  const harness = setupGuard({ state: makeStateWithAlternateModel(), mode: { active: true } });
-  await flushAsync();
-  assert.equal(harness.selectCalls.length, 1);
-
-  harness.setCurrent({
-    provider: 'deepseek',
-    model: 'deepseek-reasoner',
-    reasoningEffort: 'high',
-  });
-  await flushAsync();
-  assert.equal(harness.selectCalls.length, 1);
-
-  harness.setMode({ active: false });
-  await flushAsync();
-  assert.equal(harness.selectCalls.length, 1);
-
-  harness.setCurrent({
-    provider: 'deepseek',
-    model: 'deepseek-chat',
-    reasoningEffort: 'low',
-  });
-  await flushAsync();
-  assert.equal(harness.selectCalls.length, 1);
-});
-
-test('guard does not select on an inactive session without a baseline', async () => {
-  const harness = setupGuard({ mode: { active: false } });
-  await flushAsync();
-  harness.setCurrent({
-    provider: 'deepseek',
-    model: 'deepseek-chat',
-    reasoningEffort: 'high',
-  });
-  harness.setMode({ active: false });
-  await flushAsync();
-  assert.equal(harness.selectCalls.length, 0);
-});
-
-test('guard restores a missing baseline effort by omitting reasoningEffort', async () => {
-  const state = makeDefaultState();
-  delete state.current.reasoningEffort;
-  const harness = setupGuard({ state, mode: { active: true } });
-  await flushAsync();
-  assert.equal(harness.selectCalls[0].reasoningEffort, 'max');
-
-  harness.setMode({ active: false });
-  await flushAsync();
-  assert.equal(harness.selectCalls.length, 2);
-  assert.deepEqual(harness.selectCalls[1], {
-    provider: 'deepseek',
-    model: 'deepseek-chat',
-  });
-  assert.equal(Object.hasOwn(harness.selectCalls[1], 'reasoningEffort'), false);
-});
-
-test('UI enable records baseline before max and guard does not overwrite it', async () => {
-  const harness = setupGuard({
-    mode: { active: false },
-    executeImpl: async (_sessionId, _line, _attachments, helpers) => {
-      helpers.setMode({ active: true });
-      return { ok: true, value: { result: { kind: 'success', text: 'ok' } } };
-    },
-  });
-  await flushAsync();
-  assert.equal(harness.selectCalls.length, 0);
-
-  const result = await harness.setPersistent(true);
-  assert.deepEqual(result, { ok: true });
-  assert.deepEqual(harness.selectCalls, [
-    { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'max' },
-  ]);
-  assert.equal(harness.directoryStore.getSnapshot().current.reasoningEffort, 'max');
-
-  harness.setMode({ active: true });
-  await flushAsync();
-  assert.equal(harness.selectCalls.length, 1);
-
-  harness.setMode({ active: false });
-  await flushAsync();
-  assert.deepEqual(harness.selectCalls, [
-    { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'max' },
-    { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'low' },
-  ]);
-  assert.equal(harness.directoryStore.getSnapshot().current.reasoningEffort, 'low');
-});
-
-test('UI enable rolls back and clears the baseline when the command fails', async () => {
-  const harness = setupGuard({
-    mode: { active: false },
-    executeImpl: async () => ({ ok: true, value: { result: { kind: 'error', text: 'command denied' } } }),
-  });
-  await flushAsync();
-  const result = await harness.setPersistent(true);
-  assert.deepEqual(result, { ok: false, error: 'command denied' });
-  assert.deepEqual(harness.selectCalls, [
-    { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'max' },
-    { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'low' },
-  ]);
-
-  harness.setCurrent({
-    provider: 'deepseek',
-    model: 'deepseek-chat',
-    reasoningEffort: 'high',
-  });
-  harness.setMode({ active: false });
-  await flushAsync();
-  assert.equal(harness.selectCalls.length, 2);
-});
-
-test('UI enable clears the baseline when selecting the highest effort fails', async () => {
-  const harness = setupGuard({
-    mode: { active: false },
-    selectImpl: async () => ({ ok: false, error: { code: 'denied', message: 'selection denied' } }),
-  });
-  await flushAsync();
-  const result = await harness.setPersistent(true);
-  assert.deepEqual(result, { ok: false, error: 'selection denied' });
-  assert.equal(harness.selectCalls.length, 1);
-
-  harness.setCurrent({
-    provider: 'deepseek',
-    model: 'deepseek-chat',
-    reasoningEffort: 'high',
-  });
-  harness.setMode({ active: false });
-  await flushAsync();
-  assert.equal(harness.selectCalls.length, 1);
-});
-
-test('guard reruns dirty in-flight notifications and converges to max', async () => {
-  let resolveFirst;
-  const firstSelect = new Promise((resolve) => {
-    resolveFirst = resolve;
-  });
-  let attempts = 0;
-  const harness = setupGuard({
-    mode: { active: false },
-    selectImpl: async (selection, helpers) => {
-      attempts += 1;
-      if (attempts === 1) {
-        await firstSelect;
-        return { ok: true };
-      }
-      helpers.setCurrent({
-        provider: selection.provider,
-        model: selection.model,
-        ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
-      });
-      return { ok: true };
-    },
-  });
-  await flushAsync();
-
-  harness.setMode({ active: true });
-  assert.equal(harness.selectCalls.length, 1);
-  harness.setMode({ active: true });
-  harness.setCurrent({
-    provider: 'deepseek',
-    model: 'deepseek-chat',
-    reasoningEffort: 'high',
-  });
-  harness.sessionsList.set(harness.sessionsList.getSnapshot());
-  assert.equal(harness.selectCalls.length, 1);
-
-  resolveFirst({ ok: true });
-  await flushAsync();
-  assert.equal(harness.selectCalls.length, 2);
-  assert.deepEqual(harness.selectCalls[1], {
-    provider: 'deepseek',
-    model: 'deepseek-chat',
-    reasoningEffort: 'max',
-  });
-  assert.equal(harness.directoryStore.getSnapshot().current.reasoningEffort, 'max');
-});
-
-test('guard contains selection rejections and warns without crashing', async () => {
-  const warnings = [];
-  const originalWarn = console.warn;
-  console.warn = (...args) => {
-    warnings.push(args.map((arg) => (arg instanceof Error ? arg.message : String(arg))).join(' '));
-  };
-  try {
-    const harness = setupGuard({
-      mode: { active: false },
-      selectImpl: async () => {
-        throw new Error('select rejected');
-      },
-    });
-    await flushAsync();
-    harness.setMode({ active: true });
-    await flushAsync();
-    assert.equal(harness.selectCalls.length, 1);
-    assert.equal(harness.directoryStore.getSnapshot().current.reasoningEffort, 'low');
-    assert.ok(warnings.some((warning) => warning.includes('select rejected')));
-  } finally {
-    console.warn = originalWarn;
-  }
-});
-
-test('guard removes its sessions and directory subscriptions when disposed', async () => {
-  const harness = setupGuard({ mode: { active: false } });
-  await flushAsync();
-  assert.equal(harness.sessionsList.listenerCount(), 1);
-  assert.equal(harness.directoryStore.listenerCount(), 1);
-
-  harness.dispose();
-  assert.equal(harness.sessionsList.listenerCount(), 0);
-  assert.equal(harness.directoryStore.listenerCount(), 0);
-
-  harness.setMode({ active: true });
-  harness.setCurrent({
-    provider: 'deepseek',
-    model: 'deepseek-chat',
-    reasoningEffort: 'high',
-  });
-  await flushAsync();
-  assert.equal(harness.selectCalls.length, 0);
-});
-
-test('guard replaces a stale directory subscription after session rebind', async () => {
-  const state = makeDefaultState();
-  state.current.reasoningEffort = 'high';
-  const harness = setupGuard({ state, mode: { active: true } });
-  await flushAsync();
-  assert.equal(harness.directoryStore.listenerCount(), 1);
-  assert.equal(harness.selectCalls.length, 1);
-
-  const nextState = makeDefaultState();
-  nextState.current.reasoningEffort = 'high';
-  const nextStore = createMockStore(nextState);
-  const nextSelectCalls = [];
-  const nextDirectory = {
-    store: nextStore,
-    select: async (selection) => {
-      nextSelectCalls.push(selection);
-      nextStore.set({
-        ...nextStore.getSnapshot(),
-        current: {
-          provider: selection.provider,
-          model: selection.model,
-          ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
-        },
-      });
-      return { ok: true };
-    },
-  };
-  let directoryForUses = 0;
-  harness.ctx.modelDirectories.directoryFor = (sessionId) => {
-    assert.equal(sessionId, SESSION_ID);
-    directoryForUses += 1;
-    return nextDirectory;
-  };
-
-  harness.setMode({ active: true });
-  await flushAsync();
-  assert.ok(directoryForUses >= 1);
-  assert.equal(harness.directoryStore.listenerCount(), 0);
-  assert.equal(nextStore.listenerCount(), 1);
-  assert.deepEqual(nextSelectCalls, [
-    { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'max' },
-  ]);
-  assert.equal(nextStore.getSnapshot().current.reasoningEffort, 'max');
-  assert.equal(harness.selectCalls.length, 1);
-
-  nextStore.set({
-    ...nextStore.getSnapshot(),
-    current: { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'high' },
-  });
-  await flushAsync();
-  assert.equal(nextSelectCalls.length, 2);
-  assert.equal(nextSelectCalls[1].reasoningEffort, 'max');
-  assert.equal(nextStore.getSnapshot().current.reasoningEffort, 'max');
-
-  harness.setMode({ active: false });
-  await flushAsync();
-  assert.equal(nextSelectCalls.length, 3);
-  assert.deepEqual(nextSelectCalls[2], {
-    provider: 'deepseek',
-    model: 'deepseek-chat',
-    reasoningEffort: 'high',
-  });
-  assert.equal(nextStore.getSnapshot().current.reasoningEffort, 'high');
-});
-
-test('guard drops a stale directory subscription when directoryFor throws', async () => {
-  const warnings = [];
-  const originalWarn = console.warn;
-  console.warn = (...args) => {
-    warnings.push(args.map((arg) => (arg instanceof Error ? arg.message : String(arg))).join(' '));
-  };
-  try {
-    const harness = setupGuard({ mode: { active: false } });
-    await flushAsync();
-    assert.equal(harness.directoryStore.listenerCount(), 1);
-
-    harness.ctx.modelDirectories.directoryFor = () => {
-      throw new Error('session is not bound');
-    };
-    harness.sessionsList.set({ ...harness.sessionsList.getSnapshot() });
-    await flushAsync();
-    assert.equal(harness.directoryStore.listenerCount(), 0);
-
-    harness.setMode({ active: true });
-    await flushAsync();
-    assert.equal(harness.selectCalls.length, 0);
-    assert.ok(warnings.some((warning) => warning.includes('session is not bound')));
-  } finally {
-    console.warn = originalWarn;
-  }
-});
-
-test('guard removes a cached directory subscription when the session binding disappears', async () => {
-  const harness = setupGuard({ mode: { active: false } });
-  await flushAsync();
-  assert.equal(harness.directoryStore.listenerCount(), 1);
-
-  harness.ctx.sessions.binding = () => undefined;
-  harness.sessionsList.set({ ...harness.sessionsList.getSnapshot() });
-  await flushAsync();
-  assert.equal(harness.directoryStore.listenerCount(), 0);
-
-  harness.setMode({ active: true });
-  await flushAsync();
-  assert.equal(harness.selectCalls.length, 0);
-});
-
-test('guard keeps the baseline after a failed restore and retries on the next notification', async () => {
-  const warnings = [];
-  const originalWarn = console.warn;
-  console.warn = (...args) => {
-    warnings.push(args.map((arg) => (arg instanceof Error ? arg.message : String(arg))).join(' '));
-  };
-  try {
-    const state = makeDefaultState();
-    state.current.reasoningEffort = 'high';
-    let restoreAttempts = 0;
-    const harness = setupGuard({
-      state,
-      mode: { active: true },
-      selectImpl: async (selection, helpers) => {
-        if (selection.reasoningEffort === 'max') {
-          helpers.setCurrent({ provider: selection.provider, model: selection.model, reasoningEffort: 'max' });
-          return { ok: true };
-        }
-        restoreAttempts += 1;
-        if (restoreAttempts === 1) {
-          return { ok: false, error: { code: 'busy', message: 'restore busy' } };
-        }
-        helpers.setCurrent({ provider: selection.provider, model: selection.model, reasoningEffort: 'high' });
-        return { ok: true };
-      },
-    });
-    await flushAsync();
-    assert.equal(harness.selectCalls.length, 1);
-
-    harness.setMode({ active: false });
-    await flushAsync();
-    assert.equal(harness.selectCalls.length, 2);
-    assert.equal(harness.selectCalls[1].reasoningEffort, 'high');
-    assert.equal(harness.directoryStore.getSnapshot().current.reasoningEffort, 'max');
-    assert.ok(warnings.some((warning) => warning.includes('restore busy')));
-
-    harness.setMode({ active: false });
-    await flushAsync();
-    assert.equal(harness.selectCalls.length, 3);
-    assert.equal(harness.selectCalls[2].reasoningEffort, 'high');
-    assert.equal(harness.directoryStore.getSnapshot().current.reasoningEffort, 'high');
-
-    harness.setMode({ active: false });
-    await flushAsync();
-    assert.equal(harness.selectCalls.length, 3);
-  } finally {
-    console.warn = originalWarn;
-  }
-});
-
-test('guard keeps the baseline when restore throws and succeeds on a later notification', async () => {
-  const warnings = [];
-  const originalWarn = console.warn;
-  console.warn = (...args) => {
-    warnings.push(args.map((arg) => (arg instanceof Error ? arg.message : String(arg))).join(' '));
-  };
-  try {
-    const state = makeDefaultState();
-    state.current.reasoningEffort = 'high';
-    let restoreAttempts = 0;
-    const harness = setupGuard({
-      state,
-      mode: { active: true },
-      selectImpl: async (selection, helpers) => {
-        if (selection.reasoningEffort === 'max') {
-          helpers.setCurrent({ provider: selection.provider, model: selection.model, reasoningEffort: 'max' });
-          return { ok: true };
-        }
-        restoreAttempts += 1;
-        if (restoreAttempts === 1) throw new Error('restore exploded');
-        helpers.setCurrent({ provider: selection.provider, model: selection.model, reasoningEffort: 'high' });
-        return { ok: true };
-      },
-    });
-    await flushAsync();
-    assert.equal(harness.selectCalls.length, 1);
-
-    harness.setMode({ active: false });
-    await flushAsync();
-    assert.equal(harness.selectCalls.length, 2);
-    assert.equal(harness.directoryStore.getSnapshot().current.reasoningEffort, 'max');
-    assert.ok(warnings.some((warning) => warning.includes('restore exploded')));
-
-    harness.setMode({ active: false });
-    await flushAsync();
-    assert.equal(harness.selectCalls.length, 3);
-    assert.equal(harness.directoryStore.getSnapshot().current.reasoningEffort, 'high');
-
-    harness.setMode({ active: false });
-    await flushAsync();
-    assert.equal(harness.selectCalls.length, 3);
-  } finally {
-    console.warn = originalWarn;
-  }
-});
-
-test('guard keeps the baseline after failed enforcement and retries on the next notification', async () => {
-  const warnings = [];
-  const originalWarn = console.warn;
-  console.warn = (...args) => {
-    warnings.push(args.map((arg) => (arg instanceof Error ? arg.message : String(arg))).join(' '));
-  };
-  try {
-    const state = makeDefaultState();
-    state.current.reasoningEffort = 'high';
-    let enforceAttempts = 0;
-    const harness = setupGuard({
-      state,
-      mode: { active: true },
-      selectImpl: async (selection, helpers) => {
-        enforceAttempts += 1;
-        if (enforceAttempts === 1) {
-          return { ok: false, error: { code: 'busy', message: 'enforce busy' } };
-        }
-        helpers.setCurrent({
-          provider: selection.provider,
-          model: selection.model,
-          reasoningEffort: selection.reasoningEffort,
-        });
-        return { ok: true };
-      },
-    });
-    await flushAsync();
-    assert.equal(harness.selectCalls.length, 1);
-    assert.equal(harness.directoryStore.getSnapshot().current.reasoningEffort, 'high');
-    assert.ok(warnings.some((warning) => warning.includes('enforce busy')));
-
-    harness.setMode({ active: true });
-    await flushAsync();
-    assert.equal(harness.selectCalls.length, 2);
-    assert.equal(harness.selectCalls[1].reasoningEffort, 'max');
-    assert.equal(harness.directoryStore.getSnapshot().current.reasoningEffort, 'max');
-
-    harness.setMode({ active: false });
-    await flushAsync();
-    assert.equal(harness.selectCalls.length, 3);
-    assert.equal(harness.selectCalls[2].reasoningEffort, 'high');
-    assert.equal(harness.directoryStore.getSnapshot().current.reasoningEffort, 'high');
-  } finally {
-    console.warn = originalWarn;
-  }
 });
 
 function makeInactiveMode() {
@@ -2469,7 +1594,7 @@ test('injected setPersistent sends the selected duration for every budget option
     const harness = setupToggle();
     const result = await harness.setPersistent(true, budget);
     assert.deepEqual(result, { ok: true });
-    assert.equal(harness.selectCalls.length, 1);
+    assert.equal(harness.selectCalls.length, 0);
     assert.equal(harness.executeCalls.length, 1);
     assert.deepEqual(harness.executeCalls[0], [SESSION_ID, `/persistent on ${budget}`, []]);
   }
@@ -2518,31 +1643,6 @@ test('pause and resume actions surface command errors and exceptions', async () 
   assert.deepEqual(await harness.pausePersistent(), { ok: false, error: 'transport down' });
 });
 
-test('guard keeps the highest effort enforced while persistentMode is paused', async () => {
-  const harness = setupGuard({
-    mode: {
-      active: true,
-      paused: true,
-      deadlineAt: null,
-      startedAt: null,
-      budgetMs: null,
-    },
-  });
-  await flushAsync();
-  assert.deepEqual(harness.selectCalls, [
-    { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'max' },
-  ]);
-  harness.setCurrent({
-    provider: 'deepseek',
-    model: 'deepseek-chat',
-    reasoningEffort: 'high',
-  });
-  await flushAsync();
-  assert.equal(harness.selectCalls.length, 2);
-  assert.equal(harness.selectCalls[1].reasoningEffort, 'max');
-  assert.equal(harness.directoryStore.getSnapshot().current.reasoningEffort, 'max');
-});
-
 test('pane shows Off without countdown, rounds, or actions when inactive', () => {
   const { Pane, mount } = setupComponents();
   const view = mount(Pane);
@@ -2551,7 +1651,7 @@ test('pane shows Off without countdown, rounds, or actions when inactive', () =>
     goal: null,
   }));
   const text = textOf(tree);
-  assert.equal(textOf(findClass(tree, 'dsh-persistent-status-label')), 'Off');
+  assert.equal(textOf(findClass(tree, 'dsh-persistent-status-label')), '关');
   assert.equal(findClass(tree, 'dsh-persistent-status-label').props.style.color, 'var(--dsw-alias-label-tertiary, #9ca3af)');
   assert.equal(text.includes('剩余时间'), false);
   assert.equal(text.includes('轮次'), false);
@@ -2575,7 +1675,7 @@ test('pane shows a running countdown, pauses, resumes, and cleans up its interva
     const runningProps = makePaneProps({ mode: runningMode, goal: null });
 
     let tree = view.render(runningProps);
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-status-label')), 'On');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-status-label')), '已开启');
     assert.ok(textOf(tree).includes('剩余时间 02:03:04'));
     assert.equal(clock.intervalCount(), 1);
     assert.deepEqual(clock.intervalDelays(), [1000]);
@@ -2586,7 +1686,7 @@ test('pane shows a running countdown, pauses, resumes, and cleans up its interva
 
     const pausedProps = makePaneProps({ mode: { ...runningMode, paused: true }, goal: null });
     tree = view.render(pausedProps);
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-status-label')), 'Paused');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-status-label')), '已暂停');
     assert.equal(textOf(tree).includes('剩余时间'), false);
     assert.equal(clock.intervalCount(), 0);
     assert.equal(textOf(findClass(tree, 'dsh-persistent-resume')), '继续');
@@ -2611,7 +1711,7 @@ test('pane shows running status without a countdown when deadlineAt is missing',
       mode: { active: true, paused: false, deadlineAt: null, startedAt: null, budgetMs: null },
       goal: null,
     }));
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-status-label')), 'On');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-status-label')), '已开启');
     assert.equal(textOf(tree).includes('剩余时间'), false);
     assert.equal(clock.intervalCount(), 0);
     view.unmount();
@@ -2684,7 +1784,7 @@ test('fine-grained pointer drag previews raw values, visually snaps only after 1
     let tree = view.render(props);
     const initialSlider = findClass(tree, 'dsh-persistent-budget-slider');
     assert.equal(initialSlider.props.value, 0);
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), 'Off');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '关');
     let capturedPointer;
     initialSlider.props.onPointerDown({
       pointerId: 7,
@@ -2981,7 +2081,7 @@ test('budget ticks and values use the same compact m/h/d notation in Chinese and
   }));
   const zhTicks = findAll(zhTree, node => node.props?.className === 'dsh-persistent-budget-tick');
   assert.deepEqual(zhTicks.map(textOf), [
-    'Off', '30m', '1h', '2h', '4h', '8h', '12h', '24h', '3d', '7d',
+    '关', '30m', '1h', '2h', '4h', '8h', '12h', '24h', '3d', '7d',
   ]);
   assert.equal(textOf(findClass(zhTree, 'dsh-persistent-budget-value')), '7d');
   assert.equal(findClass(zhTree, 'dsh-persistent-budget-slider').props['aria-valuetext'], '7d');
@@ -3022,7 +2122,7 @@ test('English locale localizes status, budget, actions, and descriptions', () =>
   let text = textOf(tree);
   assert.equal(textOf(findClass(tree, 'dsh-persistent-title')), 'Persistent mode');
   assert.equal(textOf(findClass(tree, 'dsh-persistent-status-label')), 'On');
-  assert.ok(text.includes('Drag the budget slider to start Persistent or adjust the current budget. While active, it guards the highest available reasoning effort for the current model and restores the previous effort when turned off or completed; you can pause or resume at any time. This may significantly increase token usage.'));
+  assert.ok(text.includes('Send an update to steer the task. Adjust the slider to change the remaining time.'));
   assert.ok(text.includes('Budget'));
   assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '24h');
   const slider = findClass(tree, 'dsh-persistent-budget-slider');
@@ -3060,7 +2160,7 @@ test('browser navigator language is the fallback while host locale takes priorit
       mode: makeInactiveMode(),
     }));
     assert.ok(textOf(tree).includes('Budget'));
-    assert.ok(textOf(tree).includes('Drag the budget slider'));
+    assert.ok(textOf(tree).includes('Set a time limit'));
 
     components = setupComponents({ locale: 'zh-CN' });
     view = components.mount(components.Pane);
@@ -3068,7 +2168,7 @@ test('browser navigator language is the fallback while host locale takes priorit
       mode: makeInactiveMode(),
     }));
     assert.ok(textOf(tree).includes('预算'));
-    assert.ok(textOf(tree).includes('拖动预算滑块'));
+    assert.ok(textOf(tree).includes('拖动滑块设置时限'));
   } finally {
     if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);
   }
@@ -3298,7 +2398,7 @@ test('active slider updates budget while running and paused without dismissing',
       mode: makeActiveMode({ paused: true, budgetMs: 2 * 60 * 60 * 1000 }),
     });
     tree = view.render(pausedProps);
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-status-label')), 'Paused');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-status-label')), '已暂停');
     slider = findClass(tree, 'dsh-persistent-budget-slider');
     assert.equal(slider.props.value, 3);
     slider.props.onPointerDown({ pointerId: 2, currentTarget: { setPointerCapture() {} } });
@@ -3581,7 +2681,7 @@ test('custom keyboard keys move whole slots, prevent native stepping, and commit
     homeTree = homeView.render(homeProps);
     homeSlider = findClass(homeTree, 'dsh-persistent-budget-slider');
     assert.equal(homeSlider.props.value, 0);
-    assert.equal(textOf(findClass(homeTree, 'dsh-persistent-budget-value')), 'Off');
+    assert.equal(textOf(findClass(homeTree, 'dsh-persistent-budget-value')), '关');
     assert.deepEqual(homeCalls, []);
     homeSlider.props.onKeyUp({ key: 'Home' });
     assert.deepEqual(homeCalls, [[false]]);
@@ -3621,7 +2721,7 @@ test('pointercancel and touchcancel discard the draft without submitting', async
       findClass(tree, 'dsh-persistent-budget-slider').props[cancelEvent]();
       assert.equal(clock.timeoutCount(), 0);
       tree = view.render(props);
-      assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), 'Off');
+      assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '关');
       assert.equal(findClass(tree, 'dsh-persistent-budget-slider').props.value, 0);
       assert.deepEqual(calls, []);
       const restoredSlider = findClass(tree, 'dsh-persistent-budget-slider');
@@ -3679,7 +2779,7 @@ test('direct change without pointerdown rounds immediately, submits once, and de
     tree = view.render(props);
     assert.deepEqual(zeroCalls, []);
     assert.equal(findClass(tree, 'dsh-persistent-budget-slider').props.value, 0);
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), 'Off');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '关');
     assert.equal(clock.timeoutCount(), 0);
 
     components = setupComponents();
@@ -3831,7 +2931,7 @@ test('active input badge renders a transparent tier-colored infinity SVG with lo
     assert.equal(badge.props['data-paused'], 'false');
     assert.equal(badge.props.role, 'img');
     assert.equal(badge.props.ref && typeof badge.props.ref, 'object');
-    const zhLabel = `Persistent 模式 On · 预算 ${zh}`;
+    const zhLabel = `Persistent 模式 已开启 · 预算 ${zh}`;
     assert.equal(badge.props['aria-label'], zhLabel);
     assert.equal(badge.props.title, zhLabel);
     assert.equal(badge.children.length, 1);
@@ -3891,8 +2991,8 @@ test('input badge maps custom budgets to nearest tier, describes actual duration
   let badge = findClass(tree, 'dsh-persistent-corner-badge');
   assert.equal(badge.props['data-level'], '1');
   assert.equal(badge.props['data-paused'], 'true');
-  assert.equal(badge.props['aria-label'], 'Persistent 模式 Paused · 预算 45m');
-  assert.equal(badge.props.title, 'Persistent 模式 Paused · 预算 45m');
+  assert.equal(badge.props['aria-label'], 'Persistent 模式 已暂停 · 预算 45m');
+  assert.equal(badge.props.title, 'Persistent 模式 已暂停 · 预算 45m');
   assert.ok(findClass(tree, 'dsh-persistent-input-styles'));
 
   components = setupComponents({ locale: 'en-US' });
@@ -3915,7 +3015,7 @@ test('input badge maps custom budgets to nearest tier, describes actual duration
   });
   badge = findClass(tree, 'dsh-persistent-corner-badge');
   assert.equal(badge.props['data-level'], '7');
-  assert.equal(badge.props['aria-label'], 'Persistent 模式 On · 预算 24h');
+  assert.equal(badge.props['aria-label'], 'Persistent 模式 已开启 · 预算 24h');
 });
 
 test('input badge effect marks the closest composer card and updates and cleans tier and paused attributes', () => {
@@ -4330,24 +3430,21 @@ test('UI actions use the silent owner HTTP control route and never invoke logged
       assert.equal(call.headers['content-type'], 'application/json');
       assert.equal(call.headers.accept, 'application/json');
     }
-    assert.equal(h.selectCalls.length, 1);
-    assert.equal(h.selectCalls[0].reasoningEffort, 'max');
+    assert.equal(h.selectCalls.length, 0);
     assert.equal(h.getHostMode().active, false);
   } finally {
     h.dispose();
   }
 });
 
-test('silent control failures restore the previous effort and surface the Host message', async () => {
+test('silent control failures preserve the current effort and surface the Host message', async () => {
   let h = setupHostHttp({
     fetchOverride: async () => jsonResponse(503, { ok: false, error: { code: 'unavailable', message: 'control route unavailable' } }),
   });
   try {
     assert.deepEqual(await h.setPersistent(true, '2h'), { ok: false, error: 'control route unavailable' });
     assert.equal(h.executeCalls.length, 0);
-    assert.equal(h.selectCalls.length, 2);
-    assert.equal(h.selectCalls[0].reasoningEffort, 'max');
-    assert.equal(h.selectCalls[1].reasoningEffort, 'low');
+    assert.equal(h.selectCalls.length, 0);
     assert.equal(h.directoryStore.getSnapshot().current.reasoningEffort, 'low');
     assert.deepEqual(await h.pausePersistent(), { ok: false, error: 'control route unavailable' });
 
@@ -4392,7 +3489,7 @@ test('HTTP hydration and control responses drive the UI through the local mode c
     };
     const badgeProps = { sessionId: SESSION_ID, useProjection: () => staleProjection };
     assert.equal(h.fetchCalls.length, 0);
-    assert.equal(textOf(findClass(summaryView.render(summaryProps), 'dsh-persistent-summary-state')), 'Off');
+    assert.equal(textOf(findClass(summaryView.render(summaryProps), 'dsh-persistent-summary-state')), '关');
     await flushAsync();
     await flushAsync();
     assert.equal(h.fetchCalls.length, 1);
@@ -4404,7 +3501,7 @@ test('HTTP hydration and control responses drive the UI through the local mode c
     await h.setPersistent(true, '2h');
     await flushAsync();
     let summary = summaryView.render(summaryProps);
-    assert.equal(textOf(findClass(summary, 'dsh-persistent-summary-state')), 'On');
+    assert.equal(textOf(findClass(summary, 'dsh-persistent-summary-state')), '已开启');
     let badge = badgeView.render(badgeProps);
     assert.equal(findClass(badge, 'dsh-persistent-corner-badge').props['data-level'], '3');
     assert.equal(clock.timeoutCount(), 1);
@@ -4415,7 +3512,7 @@ test('HTTP hydration and control responses drive the UI through the local mode c
     badge = badgeView.render(badgeProps);
     assert.equal(findClass(badge, 'dsh-persistent-corner-badge').props['data-level'], '5');
     summary = summaryView.render(summaryProps);
-    assert.equal(textOf(findClass(summary, 'dsh-persistent-summary-state')), 'On');
+    assert.equal(textOf(findClass(summary, 'dsh-persistent-summary-state')), '已开启');
 
     // Host-side automatic stop (expiry/goal completion) arrives through polling.
     h.setHostMode(makeInactiveMode());
@@ -4424,7 +3521,7 @@ test('HTTP hydration and control responses drive the UI through the local mode c
     await flushAsync();
     await flushAsync();
     summary = summaryView.render(summaryProps);
-    assert.equal(textOf(findClass(summary, 'dsh-persistent-summary-state')), 'Off');
+    assert.equal(textOf(findClass(summary, 'dsh-persistent-summary-state')), '关');
     assert.equal(badgeView.render(badgeProps), null);
     assert.equal(h.directoryStore.getSnapshot().current.reasoningEffort, 'low');
 
@@ -4460,7 +3557,7 @@ test('a newer log-derived projection wins over a stale local cache after a manua
       useProjection: () => projection,
     };
     let tree = summaryView.render(summaryProps);
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-summary-state')), 'On');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-summary-state')), '已开启');
     assert.equal(findClass(badgeView.render({ sessionId: SESSION_ID, useProjection: () => projection }), 'dsh-persistent-corner-badge').props['data-level'], '3');
     // Manual `/persistent budget 4h` still appends command/done and updates
     // both the Host runtime and the log-derived projection.
@@ -4476,9 +3573,9 @@ test('a newer log-derived projection wins over a stale local cache after a manua
     assert.equal(manualBadge.props['data-level'], '4');
     // The default locale follows navigator language: Windows here reports zh-CN
     // while the Ubuntu CI runner reports en-US. Accept either localized title.
-    assert.match(manualBadge.props.title, /^(?:Persistent 模式 On · 预算 4h|Persistent mode On · Budget 4h)$/u);
+    assert.match(manualBadge.props.title, /^(?:Persistent 模式 已开启 · 预算 4h|Persistent mode On · Budget 4h)$/u);
     tree = summaryView.render(summaryProps);
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-summary-state')), 'On');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-summary-state')), '已开启');
     await flushAsync();
     await flushAsync();
     assert.equal(findClass(badgeView.render({ sessionId: SESSION_ID, useProjection: () => projection }), 'dsh-persistent-corner-badge').props['data-level'], '4');

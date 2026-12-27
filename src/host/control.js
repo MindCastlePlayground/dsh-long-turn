@@ -13,7 +13,7 @@ export const MAX_CONTROL_BODY_BYTES = 4096
 
 const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/
 const BUDGET_PATTERN = /^\S{1,32}$/
-const ACTIONS = new Set(['on', 'off', 'pause', 'resume', 'budget'])
+const ACTIONS = new Set(['on', 'off', 'pause', 'resume', 'wake', 'budget'])
 const ACTIVE_PHASES = new Set(['armed', 'running'])
 
 const INACTIVE_MODE = Object.freeze({
@@ -28,14 +28,16 @@ function finiteOrNull(value) {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
 
-/** Project live runtime status into the five-field persistentMode view. */
+/** Project live runtime status into the persistentMode view. */
 export function modeFromRuntimeStatus(status) {
   if (!status || typeof status !== 'object' || !ACTIVE_PHASES.has(status.phase)) {
     return { ...INACTIVE_MODE }
   }
   return {
     active: true,
+    ...(status.resting ? { resting: { until: status.resting.until, reason: status.resting.reason.slice(0, 240) } } : {}),
     paused: status.paused === true,
+    ...(status.pauseReason ? { pauseReason: status.pauseReason } : {}),
     deadlineAt: finiteOrNull(status.deadlineAt),
     startedAt: finiteOrNull(status.startedAt),
     budgetMs: finiteOrNull(status.budgetMs),
@@ -90,7 +92,7 @@ export function parseControlRequest(body) {
     return { error: 'sessionId is missing or invalid.' }
   }
   if (typeof body.action !== 'string' || !ACTIONS.has(body.action)) {
-    return { error: 'action must be one of on, off, pause, resume, or budget.' }
+    return { error: 'action must be one of on, off, pause, resume, wake, or budget.' }
   }
   const action = body.action
   let budget

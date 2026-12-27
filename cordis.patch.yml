@@ -4,3 +4,4 @@
       config:
         defaultBudget: '24h'
         defaultMaxGoalRounds: 64
+        autoResumeAfterRestart: false

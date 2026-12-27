@@ -2,6 +2,13 @@
 
 All notable changes to DSH Persistent Mode are documented here. This project uses Semantic Versioning.
 
+## [0.12.0-hub.1]
+
+- Based on ZeldricXu/DSH_PersistentMode v0.11.3 (MIT). Keeps the selected model and effort, including models without effort settings.
+- Pauses recovered work by default. The native Goal resume button now resumes the time budget.
+- Shows the wait reason and countdown. Wake a pending wait in the panel or with /persistent wake.
+- Pauses after three consecutive identical tool-free automatic replies. Requests verification before marking a goal complete.
+
 ## [0.11.3] - 2026-12-21
 
 ### Changed

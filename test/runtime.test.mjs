@@ -1519,7 +1519,7 @@ function runtimeHarness(t, {
   const autoRoot = config.stateRoot === undefined && stateRoot === undefined
     ? makeTempStateRoot()
     : undefined
-  const baseConfig = { wrapUpBefore: '0s', ...config }
+  const baseConfig = { autoResumeAfterRestart: true, wrapUpBefore: '0s', ...config }
   const effectiveConfig = baseConfig.stateRoot !== undefined
     ? baseConfig
     : { ...baseConfig, stateRoot: stateRoot ?? autoRoot }
@@ -1977,11 +1977,11 @@ test('unknown forms return usage errors and command never leaks uncaught excepti
   const h = runtimeHarness(t)
   assert.deepEqual(h.runtime.command(invocation(h.agent, ' frobnicate')), {
     kind: 'error',
-    text: 'Usage: /persistent on [duration] | off | pause | resume | budget <duration> | cleanup [days] | status',
+    text: 'Usage: /persistent on [duration] | off | pause | resume | wake | budget <duration> | cleanup [days] | status',
   })
   assert.deepEqual(h.runtime.command(invocation(h.agent, ' on 2h extra')), {
     kind: 'error',
-    text: 'Usage: /persistent on [duration] | off | pause | resume | budget <duration> | cleanup [days] | status',
+    text: 'Usage: /persistent on [duration] | off | pause | resume | wake | budget <duration> | cleanup [days] | status',
   })
   let malformed
   assert.doesNotThrow(() => {
@@ -5542,7 +5542,7 @@ test('multiple waiters coexist, clock tracks the earliest, and each timer cleans
 function applyPlugin(t, config = {}, envOptions = {}) {
   const env = createEnv(envOptions)
   const autoRoot = config.stateRoot === undefined ? makeTempStateRoot() : undefined
-  const baseConfig = { wrapUpBefore: '0s', ...config }
+  const baseConfig = { autoResumeAfterRestart: true, wrapUpBefore: '0s', ...config }
   const effectiveConfig = autoRoot === undefined
     ? baseConfig
     : { ...baseConfig, stateRoot: autoRoot }
@@ -5579,7 +5579,7 @@ test('index exports the required inject list and apply registers command, projec
   assert.equal(command.name, 'persistent')
   assert.equal(
     command.description,
-    'Persistent mode: on [duration], off, pause, resume, cleanup [days], status',
+    'Persistent mode: on [duration], off, pause, resume, wake, budget <duration>, cleanup [days], status',
   )
   assert.notEqual(command.recordInput, false)
   assert.equal(typeof command.handler, 'function')
@@ -7207,4 +7207,85 @@ test('budget command rolls back active deadline, wrap-up, and rescheduled timers
     assert.equal(fs.readFileSync(run.statePath, 'utf8'), stateBefore)
     assert.ok(h.env.warnings.some((args) => args.some((arg) => String(arg).includes('budget timer failure'))))
   }
+})
+
+test('restart parks a run until the owner resumes, keeping the checkpoint and outstanding time', async (t) => {
+  for (const activation of ['disarmed', 'armed']) {
+    const h = runtimeHarness(t, { agentAbsent: true, config: { autoResumeAfterRestart: undefined } })
+    makePersistedRunSnapshot(h, { activeSubagentIds: ['child'] })
+    h.goals.currentGoal = makeRestoreGoal({ activation })
+    let recoveries = 0
+    h.runtime.reconstructSubagents = async () => { recoveries++ }
+    h.clock.advance(5 * MINUTE)
+    await h.runtime.restoreSuspended(makeRestoreController(h))
+    assert.equal(h.goals.resumeCalls.length, 0)
+    assert.equal(recoveries, 0)
+    assert.equal(h.goals.currentGoal.activation, 'disarmed')
+    assert.equal(h.runtime.isActive(h.session.id), false)
+    assert.equal(h.runtime.status(h.session.id).paused, true)
+    assert.equal(h.clock.activeTimers().length, 0)
+    assert.equal(h.runtime.checkpointText(h.session.id), 'Recovered checkpoint')
+    assert.equal(h.runtime.store.readSnapshot(h.session.id).pausedRemainingMs, 55 * MINUTE)
+    h.clock.advance(2 * HOUR)
+    assert.equal((await h.runtime.command(invocation(h.agent, 'resume'))).kind, 'success')
+    assert.equal(h.goals.resumeCalls.length, 1)
+    assert.equal(h.runtime.clock(h.session.id).remainingMs, 55 * MINUTE)
+  }
+})
+
+test('wake releases only this live session’s wait and preserves its deadline', async (t) => {
+  const h = setupRunning(t)
+  const before = h.runtime.clock(h.session.id)
+  const wait = h.runtime.wait(h.session.id, 60, 'build')
+  assert.equal(h.runtime.status(h.session.id).resting.reason, 'build')
+  assert.equal(h.runtime.command(invocation({ id: h.session.id }, 'wake')).kind, 'error')
+  assert.equal(h.runtime.command(invocation(h.agent, 'wake')).kind, 'success')
+  assert.equal((await wait).endedBy, 'wake')
+  assert.equal(h.runtime.clock(h.session.id).deadlineAt, before.deadlineAt)
+  assert.equal(h.runtime.clock(h.session.id).resting, null)
+  assert.equal(h.runtime.command(invocation(h.agent, 'wake')).kind, 'error')
+})
+
+test('three identical tool-free Goal replies pause only consecutive unsteered rounds', async (t) => {
+  const h = setupRunning(t)
+  const send = (event) => h.env.emit('session/event', h.session, event)
+  let round = 0
+  const reply = (interruption, text = 'Retrying.') => {
+    round++
+    const now = START_NOW + round * 10
+    send(turnStartSessionEvent(now, round))
+    send({ type: 'user/message', data: { source: { kind: 'goal', goalId: 'g1', revision: 1, round } } })
+    if (interruption) send(interruption)
+    send(assistantSessionEvent(text, now + 1, round))
+    send(turnEndSessionEvent(now + 2, round))
+  }
+  reply()
+  reply()
+  reply({ type: 'tool/result' })
+  reply()
+  reply()
+  reply({ type: 'user/message', data: { source: { kind: 'user', rpcId: 'r1' } } })
+  reply(null, 'Different result')
+  reply()
+  reply()
+  assert.equal(h.runtime.isActive(h.session.id), true)
+  reply()
+  assert.equal(h.runtime.status(h.session.id).pauseReason, 'repeated-reply')
+  assert.equal(h.goals.currentGoal.activation, 'disarmed')
+  assert.equal(h.runtime.isActive(h.session.id), false)
+  assert.equal((await h.runtime.resume(h.session.id)).kind, 'success')
+  reply()
+  assert.equal(h.runtime.isActive(h.session.id), true)
+})
+
+test('native Goal resume restarts the frozen budget without issuing a second resume', (t) => {
+  const h = setupRunning(t, { config: { defaultBudget: '1h' } })
+  h.clock.advance(12 * MINUTE)
+  h.runtime.pause(h.session.id)
+  h.clock.advance(2 * HOUR)
+  const goal = h.goals.currentGoal
+  h.goals.resume(h.agent, { id: goal.id, revision: goal.revision })
+  assert.equal(h.goals.resumeCalls.length, 1)
+  assert.equal(h.runtime.clock(h.session.id).remainingMs, 48 * MINUTE)
+  assert.equal(h.runtime.isActive(h.session.id), true)
 })

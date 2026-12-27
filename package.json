@@ -1,17 +1,10 @@
 {
   "name": "dsh-persistent-mode",
-  "version": "0.11.3",
-  "description": "Persistent mode for DSH Desktop: an opt-in reasoning mode that keeps working toward your goal until done or out of budget.",
+  "version": "0.12.0-hub.1",
+  "description": "Time-limited, resumable goals for DSH Desktop and Web with checkpoints and interruptible waits.",
   "license": "MIT",
   "author": "DSH Persistent Mode Contributors",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/ZeldricXu/DSH_PersistentMode.git"
-  },
-  "homepage": "https://github.com/ZeldricXu/DSH_PersistentMode#readme",
-  "bugs": {
-    "url": "https://github.com/ZeldricXu/DSH_PersistentMode/issues"
-  },
+  "private": true,
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -26,6 +19,7 @@
   "main": "./index.js",
   "exports": {
     ".": "./index.js",
+    "./package.json": "./package.json",
     "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
@@ -36,12 +30,9 @@
     "src",
     "cordis.patch.yml",
     "locale/*.json",
-    "docs/DETAIL.md",
-    "docs/DETAIL.zh.md",
-    "docs/preview.svg",
     "icon.svg",
     "README.md",
-    "README.zh.md",
+    "README.en.md",
     "LICENSE",
     "CHANGELOG.md"
   ],
@@ -62,6 +53,7 @@
     }
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22",
+    "dsh": "^0.3.0-rc.4 || ^0.4.0-alpha.1"
   }
 }

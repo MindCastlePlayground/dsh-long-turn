@@ -25,7 +25,7 @@ const ACTIVE_PHASES = new Set(['armed', 'running'])
 const TERMINAL_PHASES = new Set(['expired', 'stopped', 'complete'])
 const ATTACHMENT_OBJECTIVE = "Continue the task from the user's attachments."
 const ASSISTANT_CHECKPOINT_LIMIT = 4_000
-const USAGE = 'Usage: /persistent on [duration] | off | pause | resume | budget <duration> | cleanup [days] | status'
+const USAGE = 'Usage: /persistent on [duration] | off | pause | resume | wake | budget <duration> | cleanup [days] | status'
 const ALREADY_OFF = 'Persistent mode is already off.'
 const STOPPED_TEXT = 'Persistent mode stopped.'
 const DISPOSED_TEXT = 'Persistent mode runtime is disposed'
@@ -400,6 +400,7 @@ export class PersistentRuntime {
     if (run.paused) {
       return [
         'Persistent mode is paused.',
+        ...(run.pauseReason === 'repeated-reply' ? ['Three automatic rounds repeated a reply without using tools.'] : []),
         `Remaining: ${formatRemaining(run.pausedRemainingMs ?? 0)}.`,
         `Budget: ${formatRemaining(run.budgetMs)}.`,
         `Goal: ${run.goalId ?? 'none'}.`,
@@ -418,6 +419,7 @@ export class PersistentRuntime {
       `Persistent mode is ${run.phase}.`,
       `Remaining: ${formatRemaining(left)}.`,
       `Deadline: ${deadline}.`,
+      ...(run.resting ? [`Resting until ${new Date(run.resting.until).toISOString()}: ${run.resting.reason}`] : []),
       `Budget: ${formatRemaining(run.budgetMs)}.`,
       `Goal: ${run.goalId ?? 'none'}.`,
       `Rounds left: ${this.roundsLeft(sessionId)}.`,
@@ -459,6 +461,15 @@ export class PersistentRuntime {
           }
         }
         return { kind: 'success', text: STOPPED_TEXT }
+      }
+
+      if (rawInput === 'wake') {
+        const run = this.runs.get(sessionId)
+        if (!run?.resting || run.agent !== agent || !this.isActive(sessionId)) {
+          return { kind: 'error', text: 'No active wait in this session.' }
+        }
+        this._wakeWaiters(run, 'wake')
+        return { kind: 'success', text: 'Persistent wait interrupted.' }
       }
 
       if (rawInput === 'pause') return this.pause(sessionId)
@@ -677,7 +688,7 @@ export class PersistentRuntime {
     return { kind: 'success', text: successText() }
   }
 
-  pause(sessionId) {
+  pause(sessionId, reason = null) {
     const run = this.runs.get(sessionId)
     if (!run || !isActivePhase(run.phase)) {
       return { kind: 'error', text: 'Persistent mode is not active.' }
@@ -730,9 +741,11 @@ export class PersistentRuntime {
       }
     }
 
+    run.pauseReason = reason
+    run.repeatedReply = null
     this._wakeWaiters(run, 'paused')
     this._finalizeState(run, 'paused', { previousPhase: run.phase })
-    if (run.phase === 'running' && typeof run.agent?.cancel === 'function') {
+    if (reason !== 'repeated-reply' && run.phase === 'running' && typeof run.agent?.cancel === 'function') {
       try {
         const pending = run.agent.cancel({ kind: 'user' }, { keepInbox: true })
         if (pending && typeof pending.catch === 'function') {
@@ -901,6 +914,7 @@ export class PersistentRuntime {
         }
       }
     }
+    run.pauseReason = null
     if (resumedGoal !== null) {
       run.goalRef = { id: resumedGoal.id, revision: resumedGoal.revision }
       run.agent = agent
@@ -1272,6 +1286,8 @@ export class PersistentRuntime {
       budgetMs: run.budgetMs,
       startedAt: run.startedAt,
       deadlineAt: run.deadlineAt,
+      ...(run.resting ? { resting: { ...run.resting } } : {}),
+      ...(run.paused && run.pauseReason ? { pauseReason: run.pauseReason } : {}),
       remainingMs: run.paused
         ? Math.max(0, run.pausedRemainingMs ?? 0)
         : remainingMs(run, this.deps.now()),
@@ -1799,10 +1815,16 @@ export class PersistentRuntime {
             ? raw.statePath
             : this.store.statePath(sessionId),
         })
+        // A persisted task is evidence of past work, not a request to start model calls on boot.
+        if (!pausedSnapshot && this.config.autoResumeAfterRestart !== true) {
+          restored.paused = true
+          restored.pausedRemainingMs = Math.max(0, restored.deadlineAt - this.deps.now())
+          if (restoredGoal?.activation === 'armed') this.ctx.goals.disarm(agent)
+        }
         this.runs.set(sessionId, restored)
         const initialPhase = restored.phase
         if (
-          !pausedSnapshot
+          !restored.paused
           && (restoredGoal !== null || restored.activeSubagentIds.size > 0)
         ) {
           try {
@@ -1827,7 +1849,7 @@ export class PersistentRuntime {
             continue
           }
         }
-        if (restoredGoal !== null && restoredGoal.activation !== 'armed' && !pausedSnapshot) {
+        if (restoredGoal !== null && restoredGoal.activation !== 'armed' && !restored.paused) {
           try {
             const resumed = this.ctx.goals.resume(agent, {
               id: restoredGoal.id,
@@ -1856,7 +1878,7 @@ export class PersistentRuntime {
             continue
           }
         }
-        if (pausedSnapshot) {
+        if (restored.paused) {
           this._finalizeState(restored, 'paused', { previousPhase: restored.phase })
           report.restored.push(sessionId)
         } else {
@@ -2234,6 +2256,7 @@ export class PersistentRuntime {
       pendingUserIds: new Set(),
       paused,
       pausedRemainingMs,
+      pauseReason: snapshot.pauseReason === 'repeated-reply' ? snapshot.pauseReason : null,
       wrapUp: snapshot.wrapUp === true,
       wrapUpTimer: null,
       lastAssistantText: null,
@@ -2361,6 +2384,7 @@ export class PersistentRuntime {
       statePath: run.statePath,
       paused: run.paused === true,
       pausedRemainingMs: run.paused === true ? run.pausedRemainingMs : null,
+      ...(run.paused && run.pauseReason ? { pauseReason: run.pauseReason } : {}),
       wrapUp: run.wrapUp === true,
       activeSubagentIds: [...(run.activeSubagentIds ?? [])],
       updatedAt: overrides.updatedAt ?? this.deps.now(),
@@ -2544,9 +2568,17 @@ export class PersistentRuntime {
       if (!run) return
 
       if (event.type === 'turn/start') {
+        run.autoRound = null
+        run.roundReply = null
         const turn = event.data?.turn
         run.currentTurn = Number.isFinite(turn) ? turn : null
         run.explicitCheckpointThisTurn = false
+        return
+      }
+
+      if (event.type === 'tool/call' || event.type === 'tool/result') {
+        run.autoRound = null
+        run.repeatedReply = null
         return
       }
 
@@ -2567,9 +2599,9 @@ export class PersistentRuntime {
           .map((block) => (typeof block.text === 'string' ? block.text : ''))
           .join('\n')
           .trim()
-          .slice(0, ASSISTANT_CHECKPOINT_LIMIT)
         if (text === '') return
-        run.lastAssistantText = text
+        run.roundReply = text.length <= ASSISTANT_CHECKPOINT_LIMIT ? text : null
+        run.lastAssistantText = text.slice(0, ASSISTANT_CHECKPOINT_LIMIT)
         run.lastAssistantAt = Number.isFinite(event.time)
           ? event.time
           : this.deps.now()
@@ -2577,6 +2609,19 @@ export class PersistentRuntime {
       }
 
       if (event.type === 'turn/end') {
+        const round = run.autoRound
+        run.autoRound = null
+        if (round && run.roundReply && event.data?.reason?.kind === 'completed'
+          && !run.paused && run.phase === 'running' && !run.pendingUserIds.size) {
+          const previous = run.repeatedReply
+          const same = previous?.text === run.roundReply && previous.revision === round.revision
+            && previous.round + 1 === round.round
+          const count = same ? previous.count + 1 : 1
+          run.repeatedReply = { text: run.roundReply, revision: round.revision, round: round.round, count }
+          if (count >= 3 && this.isActive(sessionId)) this.pause(sessionId, 'repeated-reply')
+        } else {
+          run.repeatedReply = null
+        }
         if (run.explicitCheckpointThisTurn) {
           run.explicitCheckpointThisTurn = false
           run.lastAssistantText = null
@@ -2611,6 +2656,10 @@ export class PersistentRuntime {
 
       if (event.type !== 'user/message') return
       const data = event.data
+      const source = data?.source
+      run.autoRound = source?.kind === 'goal' && source.goalId === run.goalId && source.round > 0
+        ? source : null
+      if (!run.autoRound) run.repeatedReply = null
       if (
         data?.source?.kind === 'user'
         && typeof data.source.rpcId === 'string'
@@ -2786,7 +2835,14 @@ export class PersistentRuntime {
         }
         return
       }
-      if (operation === 'complete') {
+      if (operation === 'resume' && run.paused && run.agent === agent && change.goal?.activation === 'armed') {
+        // The native Goal bar can resume a disarmed goal without going through our panel.
+        const result = this._resumeNow(agent.id)
+        if (result.kind === 'error') {
+          this.ctx.goals.disarm(agent)
+          this._warn(result.text)
+        }
+      } else if (operation === 'complete') {
         this._terminateRun(run, 'complete')
       } else if (operation === 'pause' || operation === 'block' || operation === 'clear') {
         this._terminateRun(run, 'stopped')

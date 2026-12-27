@@ -162,7 +162,7 @@ export function apply(ctx, config = {}) {
 
   ctx.effect(() => ctx.commands.register({
     name: 'persistent',
-    description: 'Persistent mode: on [duration], off, pause, resume, cleanup [days], status',
+    description: 'Persistent mode: on [duration], off, pause, resume, wake, budget <duration>, cleanup [days], status',
     handler: (invocation) => runtime.command(invocation),
   }))
 

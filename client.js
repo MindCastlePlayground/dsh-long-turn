@@ -929,14 +929,19 @@ window.__ModuleLoader__.load({
     const MESSAGES = {
       zh: {
         menuTitle: 'Persistent 模式',
-        off: 'Off',
-        on: 'On',
-        paused: 'Paused',
-        description: '拖动预算滑块开启或调整预算；激活期间守护当前模型最高可用推理档，关闭或完成后恢复此前档位；可随时暂停或继续；可能显著增加 token 用量。',
+        off: '关',
+        on: '已开启',
+        paused: '已暂停',
+        runningHint: '随时补充要求，任务会继续推进。拖动滑块可调整剩余时间。',
+        pausedHint: '恢复后从剩余时限继续。',
+        repeatedHint: '连续三轮回复相同且未调用工具，已暂停。可补充要求后继续。',
+        restingHint: '等待期间不调用模型。发送消息或立即唤醒即可继续。',
+        description: '拖动滑块设置时限，下一条消息将成为持续目标。沿用当前模型和推理档位，自动续跑会增加用量。',
         timeLeft: '剩余时间',
         rounds: '轮次',
         budget: '预算',
         budgetSliderAria: '预算滑块',
+        wake: '立即唤醒', resting: '等待中',
         pause: '暂停',
         resume: '继续',
         pauseAria: '暂停 Persistent 模式',
@@ -944,7 +949,9 @@ window.__ModuleLoader__.load({
         updating: '正在更新 Persistent 模式…',
         updateFailed: 'Persistent 模式更新失败',
         permissionUnknown: '未知',
-        permissionNote: value => `当前权限：${value} · Persistent 不改变权限与审批设置`,
+        permissionNote: value => '当前权限 · ' + ({
+          'workspace-write': '工作区内修改', 'read-only': '只读', 'danger-full-access': '完全访问',
+        }[value] ?? value),
         reminderOn: label => `Persistent 已开启 · 预算 ${label}`,
         reminderBudget: label => `预算已调整为 ${label}`,
         reminderOff: 'Persistent 已关闭',
@@ -953,14 +960,19 @@ window.__ModuleLoader__.load({
       },
       en: {
         menuTitle: 'Persistent mode',
+        runningHint: 'Send an update to steer the task. Adjust the slider to change the remaining time.',
+        repeatedHint: 'Paused after three identical replies without tool use. Add guidance before resuming.',
+        pausedHint: 'The countdown is paused. Resume to use the remaining time.',
+        restingHint: 'No model calls while waiting. Send a message or wake the task now.',
         off: 'Off',
         on: 'On',
         paused: 'Paused',
-        description: 'Drag the budget slider to start Persistent or adjust the current budget. While active, it guards the highest available reasoning effort for the current model and restores the previous effort when turned off or completed; you can pause or resume at any time. This may significantly increase token usage.',
+        description: 'Set a time limit, then send your goal. Automatic rounds use your current model and reasoning setting and can increase usage.',
         timeLeft: 'Time left',
         rounds: 'Rounds',
         budget: 'Budget',
         budgetSliderAria: 'Budget slider',
+        wake: 'Wake now', resting: 'Resting',
         pause: 'Pause',
         resume: 'Resume',
         pauseAria: 'Pause Persistent mode',
@@ -1047,6 +1059,9 @@ window.__ModuleLoader__.load({
       return {
         active: true,
         paused: value.paused === true,
+        pauseReason: value.pauseReason,
+        resting: value.resting && typeof value.resting.reason === 'string' && finite(value.resting.until)
+          ? { reason: value.resting.reason, until: value.resting.until } : null,
         deadlineAt: finite(value.deadlineAt),
         startedAt: finite(value.startedAt),
         budgetMs: finite(value.budgetMs),
@@ -1164,6 +1179,7 @@ window.__ModuleLoader__.load({
     function controlRequestForLine(line) {
       if (line === DISABLE_COMMAND) return { action: 'off' };
       if (line === PAUSE_COMMAND) return { action: 'pause' };
+      if (line === '/persistent wake') return { action: 'wake' };
       if (line === RESUME_COMMAND) return { action: 'resume' };
       const budgetMatch = /^\/persistent budget (\S+)$/.exec(line);
       if (budgetMatch) return { action: 'budget', budget: budgetMatch[1] };
@@ -1450,35 +1466,6 @@ window.__ModuleLoader__.load({
       return `/persistent on ${normalizeBudget(budget)}`;
     }
 
-    const effortBaselines = new Map();
-    const enablingSessions = new Set();
-
-    function highestEffortOf(model) {
-      const efforts = (model?.reasoning?.efforts ?? []).filter(e => e.id !== 'off');
-      return efforts.find(e => e.id === 'max') ?? efforts[efforts.length - 1];
-    }
-
-    function modelOf(state, current) {
-      for (const group of state?.groups ?? []) {
-        if (group.id !== current.provider) continue;
-        const model = (group.models ?? []).find(e => e.id === current.model);
-        if (model) return model;
-      }
-      return undefined;
-    }
-
-    function baselineOf(current) {
-      const baseline = { provider: current.provider, model: current.model };
-      if (current.reasoningEffort !== undefined) baseline.reasoningEffort = current.reasoningEffort;
-      return baseline;
-    }
-
-    function selectionFromBaseline(baseline) {
-      const selection = { provider: baseline.provider, model: baseline.model };
-      if (baseline.reasoningEffort !== undefined) selection.reasoningEffort = baseline.reasoningEffort;
-      return selection;
-    }
-
     function PersistentSummary(props) {
       const { useProjection, locked, openPane, sessionId } = props;
       const mode = useHostPersistentMode(sessionId, useProjection);
@@ -1486,7 +1473,7 @@ window.__ModuleLoader__.load({
       const strings = currentStrings();
       const active = mode.active;
       const paused = active && mode.paused === true;
-      const statusLabel = !active ? strings.off : (paused ? strings.paused : strings.on);
+      const statusLabel = !active ? strings.off : (paused ? strings.paused : mode?.resting ? strings.resting : strings.on);
       const disabled = Boolean(locked);
 
       return h('button', {
@@ -1574,7 +1561,7 @@ window.__ModuleLoader__.load({
           budgetLabel = fallback.token;
         }
       }
-      const stateLabel = paused ? strings.paused : strings.on;
+      const stateLabel = paused ? strings.paused : mode?.resting ? strings.resting : strings.on;
       const ariaLabel = active ? `${strings.menuTitle} ${stateLabel} · ${strings.budget} ${budgetLabel}` : '';
 
       useEffect(() => {
@@ -1722,6 +1709,7 @@ window.__ModuleLoader__.load({
         dismiss,
         reportFailure,
         setPersistent,
+        wakePersistent,
         pausePersistent,
         resumePersistent,
         updatePersistentBudget,
@@ -2032,7 +2020,7 @@ window.__ModuleLoader__.load({
       const shownRaw = projectionNeedsSync ? currentBudget.index : draftRaw;
       const shownIndex = Math.round(shownRaw);
       const shownIsCustom = projectionNeedsSync ? currentBudget.isCustom : isCustom;
-      const statusText = !active ? strings.off : (paused ? strings.paused : strings.on);
+      const statusText = !active ? strings.off : (paused ? strings.paused : mode?.resting ? strings.resting : strings.on);
       const countdownText = running && deadlineAt !== null
         ? `${strings.timeLeft} ${formatCountdown(deadlineAt - now)}`
         : null;
@@ -2180,7 +2168,8 @@ window.__ModuleLoader__.load({
           lineHeight: '18px',
           overflowWrap: 'anywhere',
         },
-      }, strings.description),
+      }, paused ? (mode.pauseReason === 'repeated-reply' ? strings.repeatedHint : strings.pausedHint) : mode?.resting ? strings.restingHint
+        : active && rounds ? strings.runningHint : strings.description),
       h('div', {
         className: 'dsh-persistent-budget',
         style: {
@@ -2358,7 +2347,16 @@ window.__ModuleLoader__.load({
             }
           },
           style: actionButtonStyle,
-        }, actionLabel))
+        }, actionLabel),
+        !paused && mode.resting ? h('button', {
+          type: 'button', className: 'dsh-persistent-wake', disabled,
+          onClick: () => runControlAction(() => wakePersistent(), {}),
+          style: actionButtonStyle,
+        }, strings.wake) : null,
+        !paused && mode.resting ? h('div', {
+          className: 'dsh-persistent-resting',
+          style: { flexBasis: '100%', overflowWrap: 'anywhere', color: SECONDARY_LABEL, fontSize: '12px', lineHeight: '18px' },
+        }, mode.resting.reason, ' · ', formatCountdown(mode.resting.until - now)) : null)
         : null,
       pending
         ? h('p', {
@@ -2415,14 +2413,6 @@ window.__ModuleLoader__.load({
       return null;
     }
 
-    async function restoreEffort(directory, baseline) {
-      try {
-        await directory.select(selectionFromBaseline(baseline));
-      } catch {
-        // Best-effort restoration: keep the original enable failure.
-      }
-    }
-
     async function executePersistentCommand(ctx, sessionId, line) {
       try {
         const command = (await fetchPersistentControl(ctx, sessionId, line))
@@ -2434,323 +2424,12 @@ window.__ModuleLoader__.load({
       }
     }
 
-    async function togglePersistent(ctx, sessionId, enabled, budget = DEFAULT_BUDGET) {
-      if (enabled) enablingSessions.add(sessionId);
-      try {
-        if (!enabled) {
-          const command = (await fetchPersistentControl(ctx, sessionId, DISABLE_COMMAND))
-            ?? await ctx.remote.commands.execute(sessionId, DISABLE_COMMAND, []);
-          const failure = commandFailure(command, DISABLE_COMMAND);
-          return failure ? { ok: false, error: failure } : { ok: true };
-        }
-
-        if (!ctx.modelDirectories) {
-          return { ok: false, error: 'model selection service is unavailable' };
-        }
-        const directory = ctx.modelDirectories.directoryFor(sessionId);
-        const state = directory.store.getSnapshot();
-        const current = state.current;
-        if (!current) return { ok: false, error: '当前会话尚未选择模型' };
-
-        const model = modelOf(state, current);
-        if (!model) return { ok: false, error: '当前模型不在可用模型目录中' };
-
-        const highest = highestEffortOf(model);
-        if (!highest) return { ok: false, error: '当前模型没有可用的推理档' };
-
-        const baseline = baselineOf(current);
-        effortBaselines.set(sessionId, baseline);
-        let res;
-        try {
-          res = await directory.select({
-            provider: current.provider,
-            model: current.model,
-            reasoningEffort: highest.id,
-          });
-        } catch (err) {
-          if (effortBaselines.get(sessionId) === baseline) effortBaselines.delete(sessionId);
-          throw err;
-        }
-        if (!res?.ok) {
-          if (effortBaselines.get(sessionId) === baseline) effortBaselines.delete(sessionId);
-          return { ok: false, error: res?.error?.message ?? 'failed to select reasoning effort' };
-        }
-
-        const enableLine = enableCommandFor(budget);
-        let cmd;
-        try {
-          cmd = (await fetchPersistentControl(ctx, sessionId, enableLine))
-            ?? await ctx.remote.commands.execute(sessionId, enableLine, []);
-        } catch (err) {
-          if (effortBaselines.get(sessionId) === baseline) effortBaselines.delete(sessionId);
-          await restoreEffort(directory, baseline);
-          throw err;
-        }
-        const failure = commandFailure(cmd, enableLine);
-        if (failure) {
-          if (effortBaselines.get(sessionId) === baseline) effortBaselines.delete(sessionId);
-          await restoreEffort(directory, baseline);
-          return { ok: false, error: failure };
-        }
-        return { ok: true };
-      } catch (err) {
-        return { ok: false, error: err instanceof Error ? err.message : String(err) };
-      } finally {
-        if (enabled) enablingSessions.delete(sessionId);
-      }
-    }
-
-    function createEffortGuard(ctx) {
-      let disposed = false;
-      let unsubscribeList;
-      let unsubscribeModes;
-      const subscriptions = new Map();
-      const inFlight = new Set();
-      const dirty = new Set();
-
-      function warn(message, detail) {
-        try {
-          if (typeof console !== 'undefined' && typeof console.warn === 'function') {
-            console.warn(`[dsh-persistent-mode] ${message}`, detail);
-          }
-        } catch {
-          // Logging must never break the client UI.
-        }
-      }
-
-      function readActive(sessionId) {
-        const local = resolveHostMode(ctx, sessionId);
-        if (local !== undefined) return local.active;
-        const snapshot = ctx.sessions.list.getSnapshot();
-        const mode = snapshot?.projectionsBySession?.[sessionId]?.values?.persistentMode;
-        if (mode === undefined || mode === null || typeof mode.active !== 'boolean') return undefined;
-        return mode.active;
-      }
-
-      function schedule(sessionId) {
-        if (disposed || enablingSessions.has(sessionId)) return;
-        if (inFlight.has(sessionId)) {
-          dirty.add(sessionId);
-          return;
-        }
-        inFlight.add(sessionId);
-        void reconcile(sessionId);
-      }
-
-      function dropSubscription(sessionId) {
-        const subscription = subscriptions.get(sessionId);
-        if (!subscription) return;
-        subscriptions.delete(sessionId);
-        try {
-          subscription.unsubscribe();
-        } catch (err) {
-          warn('failed to stop watching a session model directory', err);
-        }
-      }
-
-      function syncDirectories() {
-        const snapshot = ctx.sessions.list.getSnapshot();
-        const projections = snapshot?.projectionsBySession ?? {};
-        const sessionIds = new Set([...Object.keys(projections), ...hostModes.keys()]);
-        for (const sessionId of [...subscriptions.keys()]) {
-          if (!sessionIds.has(sessionId)) dropSubscription(sessionId);
-        }
-        for (const sessionId of sessionIds) {
-          if (disposed) return;
-          if (typeof ctx.sessions.binding === 'function') {
-            let binding;
-            try {
-              binding = ctx.sessions.binding(sessionId);
-            } catch (err) {
-              warn(`failed to read the session binding for ${String(sessionId)}`, err);
-              dropSubscription(sessionId);
-              continue;
-            }
-            if (binding === undefined || binding === null) {
-              dropSubscription(sessionId);
-              continue;
-            }
-          }
-          let directory;
-          try {
-            directory = ctx.modelDirectories.directoryFor(sessionId);
-          } catch (err) {
-            warn(`failed to resolve the model directory for session ${String(sessionId)}`, err);
-            dropSubscription(sessionId);
-            continue;
-          }
-          if (!directory?.store || typeof directory.store.subscribe !== 'function') {
-            dropSubscription(sessionId);
-            continue;
-          }
-          const existing = subscriptions.get(sessionId);
-          if (existing && existing.directory === directory && existing.store === directory.store) {
-            continue;
-          }
-          if (existing) dropSubscription(sessionId);
-          try {
-            const unsubscribe = directory.store.subscribe(() => {
-              schedule(sessionId);
-            });
-            if (typeof unsubscribe !== 'function') continue;
-            subscriptions.set(sessionId, { directory, store: directory.store, unsubscribe });
-          } catch (err) {
-            warn(`failed to watch the model directory for session ${String(sessionId)}`, err);
-          }
-        }
-      }
-
-      function onListChange() {
-        if (disposed) return;
-        try {
-          syncDirectories();
-          for (const sessionId of [...subscriptions.keys()]) schedule(sessionId);
-        } catch (err) {
-          warn('failed to process a session list update', err);
-        }
-      }
-
-      function onModeChange(sessionId) {
-        if (disposed) return;
-        schedule(sessionId);
-      }
-
-      async function reconcile(sessionId) {
-        let failed = false;
-        try {
-          if (disposed || enablingSessions.has(sessionId)) return;
-          const active = readActive(sessionId);
-          if (active === undefined) return;
-          const subscription = subscriptions.get(sessionId);
-          const directory = subscription?.directory;
-          if (!directory?.store) return;
-
-          if (active === false) {
-            const baseline = effortBaselines.get(sessionId);
-            if (!baseline) return;
-            if (disposed || enablingSessions.has(sessionId)) return;
-            const state = directory.store.getSnapshot();
-            const current = state?.current;
-            if (!current) return;
-            if (current.provider !== baseline.provider || current.model !== baseline.model) {
-              if (effortBaselines.get(sessionId) === baseline) effortBaselines.delete(sessionId);
-              return;
-            }
-            if (current.reasoningEffort === baseline.reasoningEffort) {
-              if (effortBaselines.get(sessionId) === baseline) effortBaselines.delete(sessionId);
-              return;
-            }
-            let result;
-            try {
-              result = await directory.select(selectionFromBaseline(baseline));
-            } catch (err) {
-              failed = true;
-              warn(`failed to restore reasoning effort for session ${String(sessionId)}`, err);
-              return;
-            }
-            if (result?.ok === true) {
-              if (effortBaselines.get(sessionId) === baseline) effortBaselines.delete(sessionId);
-            } else {
-              failed = true;
-              warn(`failed to restore reasoning effort for session ${String(sessionId)}`, result?.error?.message ?? result?.error);
-            }
-            return;
-          }
-
-          if (disposed || enablingSessions.has(sessionId)) return;
-          const state = directory.store.getSnapshot();
-          const current = state?.current;
-          if (!current) return;
-          if (!effortBaselines.has(sessionId)) {
-            effortBaselines.set(sessionId, baselineOf(current));
-          }
-          const model = modelOf(state, current);
-          const highest = highestEffortOf(model);
-          if (!highest) return;
-          if (current.reasoningEffort === highest.id) return;
-          if (disposed || enablingSessions.has(sessionId)) return;
-          let result;
-          try {
-            result = await directory.select({
-              provider: current.provider,
-              model: current.model,
-              reasoningEffort: highest.id,
-            });
-          } catch (err) {
-            failed = true;
-            warn(`failed to enforce reasoning effort for session ${String(sessionId)}`, err);
-            return;
-          }
-          if (result?.ok === true) return;
-          failed = true;
-          warn(`failed to enforce reasoning effort for session ${String(sessionId)}`, result?.error?.message ?? result?.error);
-        } catch (err) {
-          failed = true;
-          warn('failed to reconcile persistent reasoning effort', err);
-        } finally {
-          inFlight.delete(sessionId);
-          const hasDirty = dirty.delete(sessionId);
-          if (!failed && hasDirty && !disposed && !enablingSessions.has(sessionId)) {
-            schedule(sessionId);
-          }
-        }
-      }
-
-      function dispose() {
-        if (disposed) return;
-        disposed = true;
-        if (typeof unsubscribeList === 'function') {
-          try {
-            unsubscribeList();
-          } catch (err) {
-            warn('failed to unsubscribe from the session list', err);
-          }
-          unsubscribeList = undefined;
-        }
-        if (typeof unsubscribeModes === 'function') {
-          try {
-            unsubscribeModes();
-          } catch (err) {
-            warn('failed to unsubscribe from Persistent runtime state', err);
-          }
-          unsubscribeModes = undefined;
-        }
-        for (const subscription of subscriptions.values()) {
-          try {
-            subscription.unsubscribe();
-          } catch (err) {
-            warn('failed to unsubscribe from a session model directory', err);
-          }
-        }
-        subscriptions.clear();
-        inFlight.clear();
-        dirty.clear();
-        effortBaselines.clear();
-      }
-
-      function start() {
-        if (disposed) return () => {};
-        const list = ctx.sessions?.list;
-        if (!ctx.modelDirectories || typeof ctx.modelDirectories.directoryFor !== 'function'
-          || !list || typeof list.getSnapshot !== 'function' || typeof list.subscribe !== 'function') {
-          return () => {};
-        }
-        try {
-          unsubscribeList = ctx.sessions.list.subscribe(onListChange);
-        } catch (err) {
-          warn('failed to subscribe to the session list', err);
-          return () => {};
-        }
-        unsubscribeModes = subscribeHostMode(onModeChange);
-        onListChange();
-        return dispose;
-      }
-
-      return { start };
+    function togglePersistent(ctx, sessionId, enabled, budget = DEFAULT_BUDGET) {
+      return executePersistentCommand(ctx, sessionId, enabled ? enableCommandFor(budget) : DISABLE_COMMAND);
     }
 
     return {
-      inject: ['slots', 'remote', 'remote.commands', 'sessions', 'modelDirectories'],
+      inject: ['slots', 'remote', 'remote.commands', 'sessions'],
       BUDGET_SLIDER_CSS,
       PERSISTENT_INPUT_CSS,
       PERSISTENT_REMINDER_CSS,
@@ -2760,12 +2439,6 @@ window.__ModuleLoader__.load({
         hostModeSyncStopped = false;
         if (typeof ctx.effect === 'function') {
           ctx.effect(() => () => stopHostModeSync(), 'dsh-persistent-mode: runtime state and reminder sync');
-        }
-        const guard = createEffortGuard(ctx);
-        if (typeof ctx.effect === 'function') {
-          ctx.effect(() => guard.start(), 'dsh-persistent-mode: effort guard');
-        } else {
-          guard.start();
         }
         ctx.slots.inject(SLOT_OPTIONS, () => ctx.slots.register({
           name: SLOT_OPTIONS,
@@ -2782,6 +2455,7 @@ window.__ModuleLoader__.load({
           key: PANE_KEY,
           inject: (sessionId) => ({
             setPersistent: (enabled, budget) => togglePersistent(ctx, sessionId, enabled, budget),
+            wakePersistent: () => executePersistentCommand(ctx, sessionId, '/persistent wake'),
             pausePersistent: () => executePersistentCommand(ctx, sessionId, PAUSE_COMMAND),
             resumePersistent: () => executePersistentCommand(ctx, sessionId, RESUME_COMMAND),
             updatePersistentBudget: (duration) => executePersistentCommand(ctx, sessionId, '/persistent budget ' + duration),

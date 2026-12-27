@@ -98,7 +98,7 @@ test('control route constants and mode projection are stable', () => {
   })
 })
 
-test('parseControlRequest derives only the five supported runtime inputs', () => {
+test('parseControlRequest derives only the supported runtime inputs', () => {
   assert.deepEqual(parseControlRequest({ sessionId: SESSION, action: 'on' }), {
     sessionId: SESSION, action: 'on', budget: undefined, rawInput: 'on',
   })
@@ -108,7 +108,7 @@ test('parseControlRequest derives only the five supported runtime inputs', () =>
   assert.deepEqual(parseControlRequest({ sessionId: SESSION, action: 'budget', budget: '30m' }), {
     sessionId: SESSION, action: 'budget', budget: '30m', rawInput: 'budget 30m',
   })
-  for (const action of ['off', 'pause', 'resume']) {
+  for (const action of ['off', 'pause', 'resume', 'wake']) {
     assert.deepEqual(parseControlRequest({ sessionId: SESSION, action }), {
       sessionId: SESSION, action, budget: undefined, rawInput: action,
     })

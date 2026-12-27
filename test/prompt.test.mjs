@@ -46,8 +46,9 @@ test('continues after a timed-out pending question by recording a reversible def
   for (const needle of [
     'timed out',
     '`pending`',
-    'do not stall or wait for an answer',
-    'recommended option or the most reversible default',
+    'continue independent work',
+    'most reversible default',
+    'A required decision must remain pending',
     'record the assumption in your progress notes',
   ]) {
     assert.ok(text.includes(needle), `missing: ${needle}`)
@@ -221,7 +222,7 @@ test('always honestly declares emulated orchestration without native transport c
   })
   for (const needle of [
     'emulated orchestration',
-    'highest legal',
+    'keeps the selected model and reasoning effort',
     'native persistent-reasoning transport',
     'does not send native deadline',
     'Do not claim native persistent reasoning',
@@ -242,7 +243,7 @@ test('recovered mode gives concrete subagent and task-board recovery guidance wi
   assert.ok(text.includes('## Recovery after restart'))
   for (const needle of [
     'in-flight turns and tool calls may have been interrupted',
-    'Local continuable subagents detected as interrupted are automatically cold-resumed with a recovery message when the subagent/sessionQuery services are available',
+    'Interrupted subagents may have resumed',
     'verify their outputs/tasks',
     'External, one-shot, or failed-to-resume children are not automatically rebuilt',
     'check the task board and re-message/re-delegate as needed',
