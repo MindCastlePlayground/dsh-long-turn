@@ -257,6 +257,7 @@ function setupToggle({
   directory,
   modelDirectories,
   fetch: fetchImpl,
+  locale,
   windowFetch,
 } = {}) {
   const { React, mount } = createTestReact();
@@ -297,6 +298,7 @@ function setupToggle({
       },
     };
   }
+  if (locale) ctx.locale = { getSnapshot: () => ({ active: locale }) };
   if (fetchImpl) ctx.fetch = fetchImpl;
   client.apply(ctx);
   const pane = recording.get('conversation.input.model.pane', 'persistent-mode');
@@ -3399,7 +3401,7 @@ function setupHostHttp({ initialMode = makeInactiveMode(), fetchOverride } = {})
     }
     return jsonResponse(200, { ok: true, result: { kind: 'success', text: 'ok' }, mode: hostMode });
   };
-  const harness = setupToggle({ fetch: fetchImpl });
+  const harness = setupToggle({ fetch: fetchImpl, locale: 'zh-CN' });
   return {
     ...harness,
     fetchCalls: calls,
@@ -3571,9 +3573,7 @@ test('a newer log-derived projection wins over a stale local cache after a manua
     h.setHostMode(projection);
     const manualBadge = findClass(badgeView.render({ sessionId: SESSION_ID, useProjection: () => projection }), 'dsh-persistent-corner-badge');
     assert.equal(manualBadge.props['data-level'], '4');
-    // The default locale follows navigator language: Windows here reports zh-CN
-    // while the Ubuntu CI runner reports en-US. Accept either localized title.
-    assert.match(manualBadge.props.title, /^(?:Persistent 模式 已开启 · 预算 4h|Persistent mode On · Budget 4h)$/u);
+    assert.equal(manualBadge.props.title, 'Persistent 模式 已开启 · 预算 4h');
     tree = summaryView.render(summaryProps);
     assert.equal(textOf(findClass(tree, 'dsh-persistent-summary-state')), '已开启');
     await flushAsync();
