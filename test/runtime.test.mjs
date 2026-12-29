@@ -8,6 +8,7 @@ import {
   createPersistentModeProjection,
   applyPersistentModeEvent,
 } from '../src/host/projection.js'
+import { newWork, workView } from '../src/host/work.js'
 import { PersistentRuntime } from '../src/host/runtime.js'
 import { RunStore } from '../src/host/store.js'
 import * as indexPlugin from '../index.js'
@@ -50,7 +51,7 @@ function commandRun(overrides = {}, time = 1) {
     time,
     data: {
       commandId: 'cmd-1',
-      name: 'persistent',
+      name: 'longturn',
       args: ' on 2h',
       source: { kind: 'user' },
       ...overrides,
@@ -102,7 +103,7 @@ function stateAfter(...events) {
 }
 
 test('projection exposes v3 metadata, the five-key view contract, and configured factories', () => {
-  assert.equal(persistentModeProjection.key, 'persistentMode')
+  assert.equal(persistentModeProjection.key, 'longTurn')
   assert.equal(persistentModeProjection.stateVersion, 3)
   assert.equal(typeof persistentModeProjection.init, 'function')
   assert.equal(typeof persistentModeProjection.apply, 'function')
@@ -141,7 +142,7 @@ test('projection exposes v3 metadata, the five-key view contract, and configured
   const twelveHours = 12 * HOUR
   const configured = createPersistentModeProjection({ defaultBudgetMs: twelveHours })
   assert.notEqual(configured, persistentModeProjection)
-  assert.equal(configured.key, 'persistentMode')
+  assert.equal(configured.key, 'longTurn')
   assert.equal(configured.stateVersion, 3)
   let state = configured.init({}, 0)
   state = configured.apply(state, commandRun({ commandId: 'cfg-on', args: ' on' }, 1_000))
@@ -1425,6 +1426,7 @@ function createEnv(options = {}) {
       },
     },
     systemPrompt: {
+      context(definition) { registrations.context = definition; return () => {} },
       section(definition) {
         registrations.sections.push(definition)
         return () => {
@@ -1625,6 +1627,184 @@ function commitUserEvent(h, message) {
   return event
 }
 
+function commitUnfinishedTurn(h, message) {
+  commitUserEvent(h, message)
+  h.env.emit('session/event', h.session, turnEndSessionEvent())
+}
+
+function inlineRun(t, objective = 'Finish the task', options = {}) {
+  const h = runtimeHarness(t, options)
+  h.steering = []
+  h.agent.steer = (message) => h.steering.push(message)
+  enable(h, ' on 30m')
+  h.event = (event) => h.env.emit('session/event', h.session, event)
+  h.event(turnStartSessionEvent())
+  const message = userMessage('original', { content: [{ type: 'text', text: objective }] })
+  addCandidate(h, message)
+  commitUserEvent(h, message)
+  h.queue.flush()
+  assert.equal(h.goals.createCalls.length, 0)
+  h.stopStep = (step, reply) => {
+    h.event({ type: 'step/start', data: { step, turn: 1 } })
+    h.event(assistantSessionEvent(reply))
+    return h.env.emit('agent/turn-stopping', { agent: h.agent, turn: 1, signal: new AbortController().signal })
+  }
+  h.retry = (options = {}, next = async () => undefined) => h.env.handlers.get('agent/request-error')({
+    agent: h.agent, turn: 1, step: 2, failure: { status: 429, code: 'RATE_LIMIT' }, ...options,
+  }, next)
+  return h
+}
+
+test('steering, verification and delivery stay in one turn with no Goal', (t) => {
+  const h = inlineRun(t)
+  h.stopStep(1, 'Checking the output')
+  assert.equal(h.steering.length, 1)
+  assert.equal(h.steering[0].source.kind, 'longturn')
+  h.env.emit('agent/turn-stopping', { agent: h.agent, turn: 1 })
+  assert.equal(h.steering.length, 1)
+  commitUserEvent(h, h.steering[0])
+  h.runtime.finish(h.agent.id, 'complete', 'verified first version')
+  const feedback = userMessage('change')
+  addCandidate(h, feedback)
+  assert.throws(() => h.runtime.finish(h.agent.id, 'complete', 'stale'), /pending user/)
+  commitUserEvent(h, feedback)
+  h.stopStep(2, 'I will also check the new requirement')
+  assert.equal(h.steering.length, 2)
+  h.runtime.finish(h.agent.id, 'complete', 'verified both requirements')
+  assert.equal(h.runtime.isActive(h.agent.id), true)
+  h.event({ type: 'user/message', data: { source: { kind: 'runtime-context' } } })
+  h.stopStep(3, 'Here is the result')
+  h.event(turnEndSessionEvent())
+  h.queue.flush()
+  assert.equal(h.goals.createCalls.length, 0)
+  assert.equal(h.runtime.status(h.agent.id).phase, 'complete')
+  assert.equal(h.runtime.checkpointText(h.agent.id), 'verified both requirements')
+})
+
+test('only an unfinished turn can schedule a recovery Goal, once', (t) => {
+  const h = inlineRun(t)
+  for (let i = 1; i <= 5; i++) {
+    h.event({ type: 'user/message', data: { source: { kind: 'runtime-context' } } })
+    h.stopStep(i, 'Progress ' + i)
+  }
+  assert.equal(h.steering.length, 4)
+  h.queue.flush()
+  assert.equal(h.goals.createCalls.length, 0)
+  h.event(turnEndSessionEvent())
+  h.queue.flush()
+  assert.equal(h.goals.createCalls.length, 1)
+  assert.equal(h.goals.currentGoal.objective, 'Finish the task')
+  assert.equal(h.runtime.checkpointText(h.agent.id), '[auto] Progress 5')
+})
+
+test('blocked or cancelled work never starts another Goal', (t) => {
+  for (const reason of ['blocked', 'aborted', 'error', 'completed']) {
+    const h = inlineRun(t)
+    if (reason === 'completed') {
+      h.runtime.finish(h.agent.id, 'blocked', 'need approval')
+      h.stopStep(1, 'Please approve the operation.')
+    }
+    h.event({ type: 'turn/end', data: { turn: 1, reason: { kind: reason } } })
+    h.queue.flush()
+    assert.equal(h.goals.createCalls.length, 0)
+    assert.equal(h.runtime.status(h.agent.id).phase, 'stopped')
+  }
+})
+
+test('pausing the first turn preserves progress and resumes via one recovery Goal', (t) => {
+  const h = inlineRun(t)
+  h.runtime.checkpoint(h.agent.id, 'saved first step')
+  assert.equal(h.runtime.pause(h.agent.id).kind, 'success')
+  h.event({ type: 'turn/end', data: { turn: 1, reason: { kind: 'aborted' } } })
+  h.queue.flush()
+  assert.equal(h.goals.createCalls.length, 0)
+  assert.equal(h.runtime.resume(h.agent.id).kind, 'success')
+  assert.equal(h.goals.createCalls.length, 1)
+  assert.equal(h.runtime.checkpointText(h.agent.id), 'saved first step')
+})
+
+test('a restarted first turn restores its original task and stays parked until explicit resume', async (t) => {
+  const h = runtimeHarness(t, { config: { autoResumeAfterRestart: false } })
+  makePersistedRunSnapshot(h, { goalId: null })
+  const report = await h.runtime.restoreSuspended(makeRestoreController(h))
+  assert.deepEqual(report.restored, [h.session.id])
+  assert.equal(h.runtime.status(h.session.id).paused, true)
+  assert.equal(h.runtime.status(h.session.id).phase, 'running')
+  assert.equal(h.goals.createCalls.length, 0)
+  assert.equal((await h.runtime.resume(h.agent.id)).kind, 'success')
+  assert.equal(h.goals.currentGoal.objective, 'Recovered task')
+  assert.equal(h.runtime.checkpointText(h.agent.id), 'Recovered checkpoint')
+})
+
+test('both request hooks retry only the failed step, honor Retry-After and reset on a new step', async (t) => {
+  const h = inlineRun(t)
+  const fire = async (pending, attempt, seconds) => {
+    await settleAsync()
+    assert.equal(h.runtime.status(h.agent.id).retrying, attempt)
+    const timer = h.clock.activeTimers().at(-1)
+    assert.equal(timer.delay, seconds * 1000)
+    h.clock.advance(timer.delay)
+    h.clock.fireTimer(timer)
+    assert.deepEqual(await pending, { kind: 'retry' })
+    assert.equal(h.runtime.status(h.agent.id).resting, undefined)
+  }
+  await fire(h.retry({ failure: { status: 429, providerRetryAfterMs: 90000 } }), 1, 90)
+  await fire(h.env.handlers.get('agent/request-finish')({
+    agent: h.agent, turn: 1, step: 2, reason: { kind: 'error', failure: { status: 503, providerRetryAfterMs: 8000 } },
+  }, async () => undefined), 2, 8)
+  await fire(h.retry({ step: 3, failure: { code: 'SERVER', providerRetryAfterMs: 5000 } }), 1, 5)
+  assert.equal(h.goals.createCalls.length, 0)
+})
+
+test('retry delegates native decisions and never retries permission, quota or unrelated requests', async (t) => {
+  const h = inlineRun(t)
+  const handled = { kind: 'retry', beforeResend: async () => {} }
+  assert.equal(await h.retry({}, async () => handled), handled)
+  for (const input of [{ failure: { status: 401 } }, { failure: { code: 'QUOTA', status: 429 } },
+    { agent: { ...h.agent } }, { signal: AbortSignal.abort() }, { retryPolicy: { mode: 'always' } }]) {
+    assert.equal(await h.retry(input), undefined)
+  }
+  h.runtime.pause(h.agent.id)
+  assert.equal(await h.retry(), undefined)
+  assert.equal(h.clock.activeTimers().length, 0)
+})
+
+test('pause, off, abort and disposal cancel pending provider retries', async (t) => {
+  for (const mode of ['pause', 'off', 'abort', 'dispose']) {
+    const h = inlineRun(t)
+    const controller = new AbortController()
+    const pending = h.retry({ signal: controller.signal })
+    await settleAsync()
+    const timer = h.clock.activeTimers().at(-1)
+    assert.equal(h.runtime.command(invocation(h.agent, ' wake')).kind, 'error')
+    if (mode === 'pause') h.runtime.pause(h.agent.id)
+    if (mode === 'off') h.runtime.command(invocation(h.agent, ' off'))
+    if (mode === 'abort') controller.abort()
+    if (mode === 'dispose') h.runtime.dispose()
+    assert.equal(await pending, undefined)
+    assert.equal(timer.cleared, true)
+  }
+})
+
+test('exhausted provider retries or insufficient time pause with the checkpoint intact', async (t) => {
+  for (const maximum of [0, 8]) {
+    const h = inlineRun(t)
+    h.runtime.checkpoint(h.agent.id, 'already saved')
+    for (let attempt = 1; attempt <= maximum; attempt++) {
+      const pending = h.retry()
+      await settleAsync()
+      const timer = h.clock.activeTimers().at(-1)
+      h.clock.advance(timer.delay)
+      h.clock.fireTimer(timer)
+      assert.deepEqual(await pending, { kind: 'retry' })
+    }
+    assert.equal(await h.retry(maximum ? {} : { failure: { status: 429, providerRetryAfterMs: 1800000 } }), undefined)
+    assert.equal(h.runtime.status(h.agent.id).pauseReason, 'provider-unavailable')
+    assert.equal(h.runtime.checkpointText(h.agent.id), 'already saved')
+    assert.equal(h.clock.activeTimers().length, 0)
+  }
+})
+
 function setupRunning(t, options = {}) {
   const h = runtimeHarness(t, options)
   enable(h, options.enableInput ?? ' on')
@@ -1633,7 +1813,7 @@ function setupRunning(t, options = {}) {
     content: [{ type: 'text', text: 'Finish the task' }],
   })
   addCandidate(h, message)
-  commitUserEvent(h, message)
+  commitUnfinishedTurn(h, message)
   assert.equal(h.queue.size, 1, 'expected one deferred goal creation')
   assert.equal(h.goals.createCalls.length, 0, 'goal creation must be deferred')
   h.queue.flush()
@@ -1645,8 +1825,8 @@ function setupRunning(t, options = {}) {
 
 function registerCommandBridge(h) {
   return h.env.ctx.commands.register({
-    name: 'persistent',
-    description: 'Persistent mode: on [duration], off, status',
+    name: 'longturn',
+    description: 'LongTurn: on [duration|auto] [text], off, status',
     handler: (commandInvocation) => h.runtime.command(commandInvocation),
   })
 }
@@ -1668,7 +1848,7 @@ async function executeThroughService(h, line) {
 async function setupCompositeRunning(t, options = {}) {
   const h = runtimeHarness(t, options)
   registerCommandBridge(h)
-  const enabled = await executeThroughService(h, options.enableInput ?? '/persistent on')
+  const enabled = await executeThroughService(h, options.enableInput ?? '/longturn on')
   assert.equal(enabled?.kind, 'success', enabled?.text)
   assert.equal(h.env.projectionView.active, true)
   const message = options.message ?? userMessage('message-composite', {
@@ -1676,7 +1856,7 @@ async function setupCompositeRunning(t, options = {}) {
     content: [{ type: 'text', text: 'Composite task' }],
   })
   addCandidate(h, message)
-  commitUserEvent(h, message)
+  commitUnfinishedTurn(h, message)
   h.queue.flush()
   const run = h.runtime.runs.get(h.session.id)
   assert.equal(run?.phase, 'running')
@@ -1793,7 +1973,7 @@ test('on rejects duplicate activation while armed or running', (t) => {
 
   const message = userMessage('message-duplicate')
   addCandidate(h, message)
-  commitUserEvent(h, message)
+  commitUnfinishedTurn(h, message)
   h.queue.flush()
   assert.equal(h.runtime.status(h.session.id).phase, 'running')
   const duplicateRunning = h.runtime.command(invocation(h.agent, ' on 2h'))
@@ -1836,7 +2016,7 @@ test('on clears a paused goal previously owned by this runtime so off then on su
   const h = setupRunning(t)
   const previousRun = h.runtime.runs.get(h.session.id)
   const off = h.runtime.command(invocation(h.agent, ' off'))
-  assert.deepEqual(off, { kind: 'success', text: 'Persistent mode stopped.' })
+  assert.deepEqual(off, { kind: 'success', text: 'LongTurn stopped.' })
   assert.equal(h.goals.currentGoal.phase, 'paused')
   assert.equal(previousRun.phase, 'stopped')
   const pausedRevision = h.goals.currentGoal.revision
@@ -1942,7 +2122,7 @@ test('off is exact, idempotent, clears the timer and candidates, and permits a l
   const h = runtimeHarness(t)
   assert.deepEqual(h.runtime.command(invocation(h.agent, ' off')), {
     kind: 'success',
-    text: 'Persistent mode is already off.',
+    text: 'LongTurn is already off.',
   })
 
   enable(h, ' on 1h')
@@ -1951,7 +2131,7 @@ test('off is exact, idempotent, clears the timer and candidates, and permits a l
   run.candidateIds.add('pending-candidate')
   assert.deepEqual(h.runtime.command(invocation(h.agent, ' off')), {
     kind: 'success',
-    text: 'Persistent mode stopped.',
+    text: 'LongTurn stopped.',
   })
   assert.equal(run.phase, 'stopped')
   assert.equal(h.runtime.isActive(h.session.id), false)
@@ -1962,7 +2142,7 @@ test('off is exact, idempotent, clears the timer and candidates, and permits a l
 
   assert.deepEqual(h.runtime.command(invocation(h.agent, ' off')), {
     kind: 'success',
-    text: 'Persistent mode is stopped.',
+    text: 'LongTurn is stopped.',
   })
   const status = h.runtime.command(invocation(h.agent, 'status'))
   assert.equal(status.kind, 'success')
@@ -1977,11 +2157,11 @@ test('unknown forms return usage errors and command never leaks uncaught excepti
   const h = runtimeHarness(t)
   assert.deepEqual(h.runtime.command(invocation(h.agent, ' frobnicate')), {
     kind: 'error',
-    text: 'Usage: /persistent on [duration] | off | pause | resume | wake | budget <duration> | cleanup [days] | status',
+    text: 'Usage: /longturn on [duration|auto] [text] | off | pause | resume | wake | budget <duration|auto> | drop <id> | cleanup [days] | status',
   })
   assert.deepEqual(h.runtime.command(invocation(h.agent, ' on 2h extra')), {
     kind: 'error',
-    text: 'Usage: /persistent on [duration] | off | pause | resume | wake | budget <duration> | cleanup [days] | status',
+    text: 'Usage: /longturn on [duration|auto] [text] | off | pause | resume | wake | budget <duration|auto> | drop <id> | cleanup [days] | status',
   })
   let malformed
   assert.doesNotThrow(() => {
@@ -2018,7 +2198,7 @@ test('invalid runtime config falls back to 24h and 64 rounds with warnings', (t)
 
   const message = userMessage('message-config')
   addCandidate(h, message)
-  commitUserEvent(h, message)
+  commitUnfinishedTurn(h, message)
   h.queue.flush()
   assert.equal(h.goals.createCalls.length, 1)
   assert.equal(h.goals.createCalls[0].request.maxGoalRounds, 64)
@@ -2060,6 +2240,7 @@ test('timer expiry pauses the latest active goal revision and leaves an idempote
   assert.equal(h.clock.activeTimers().length, 0)
   assert.deepEqual(h.runtime.status(h.session.id), {
     phase: 'expired',
+    work: workView(newWork('Finish the task')),
     budgetMs: 10 * SECOND,
     startedAt: START_NOW,
     deadlineAt: START_NOW + 10 * SECOND,
@@ -2081,7 +2262,7 @@ test('timer expiry pauses the latest active goal revision and leaves an idempote
   assert.equal(h.goals.pauseCalls.length, 1)
   assert.deepEqual(h.runtime.command(invocation(h.agent, ' off')), {
     kind: 'success',
-    text: 'Persistent mode is expired.',
+    text: 'LongTurn is expired.',
   })
   assert.equal(h.goals.pauseCalls.length, 1)
 })
@@ -2157,7 +2338,7 @@ test('off falls back to disarm when pause fails, still reports stopped, and warn
   assert.doesNotThrow(() => {
     result = h.runtime.command(invocation(h.agent, ' off'))
   })
-  assert.deepEqual(result, { kind: 'success', text: 'Persistent mode stopped.' })
+  assert.deepEqual(result, { kind: 'success', text: 'LongTurn stopped.' })
   assert.equal(run.phase, 'stopped')
   assert.equal(h.runtime.isActive(h.session.id), false)
   assert.equal(timer.cleared, true)
@@ -2229,13 +2410,13 @@ test('messages queued before arming or never inserted after arming cannot trigge
   const run = h.runtime.runs.get(h.session.id)
   assert.equal(run.candidateIds.size, 0)
 
-  commitUserEvent(h, old)
+  commitUnfinishedTurn(h, old)
   assert.equal(run.phase, 'armed')
   assert.equal(h.queue.size, 0)
   assert.equal(h.goals.createCalls.length, 0)
 
   const unseen = userMessage('m-unseen', { rpcId: 'rpc-unseen' })
-  commitUserEvent(h, unseen)
+  commitUnfinishedTurn(h, unseen)
   assert.equal(run.phase, 'armed')
   assert.equal(h.queue.size, 0)
   assert.equal(h.goals.createCalls.length, 0)
@@ -2257,7 +2438,7 @@ test('a matching user/message flips to running synchronously and creates one goa
   assert.deepEqual([...run.candidateIds], ['m-live'])
 
   const getCallsBefore = h.goals.getCalls.length
-  commitUserEvent(h, message)
+  commitUnfinishedTurn(h, message)
   assert.equal(run.phase, 'running')
   assert.equal(run.goalId, null)
   assert.equal(h.runtime.isActive(h.session.id), true)
@@ -2278,11 +2459,11 @@ test('a matching user/message flips to running synchronously and creates one goa
   assert.equal(run.goalId, 'g1')
   assert.equal(h.runtime.status(h.session.id).goalId, 'g1')
 
-  commitUserEvent(h, message)
+  commitUnfinishedTurn(h, message)
   const next = userMessage('m-next', { rpcId: 'rpc-next' })
   addCandidate(h, next)
   assert.equal(run.candidateIds.size, 0)
-  commitUserEvent(h, next)
+  commitUnfinishedTurn(h, next)
   assert.equal(h.queue.size, 0)
   assert.equal(h.goals.createCalls.length, 1)
   assert.equal(run.phase, 'running')
@@ -2301,7 +2482,7 @@ test('a matched message with no text or non-text blocks is consumed but preserve
   })
   addCandidate(h, attachmentOnly)
   const getCallsBefore = h.goals.getCalls.length
-  commitUserEvent(h, attachmentOnly)
+  commitUnfinishedTurn(h, attachmentOnly)
   assert.equal(run.phase, 'armed')
   assert.equal(h.runtime.isActive(h.session.id), true)
   assert.equal(run.goalId, null)
@@ -2315,7 +2496,7 @@ test('a matched message with no text or non-text blocks is consumed but preserve
     content: [{ type: 'text', text: '  Now do the real task  ' }],
   })
   addCandidate(h, realTask)
-  commitUserEvent(h, realTask)
+  commitUnfinishedTurn(h, realTask)
   assert.equal(run.phase, 'running')
   h.queue.flush()
   assert.equal(h.goals.createCalls.length, 1)
@@ -2334,7 +2515,7 @@ test('goal creation failure stops the run, records lastError, warns, and never t
   const timer = h.clock.nextTimer()
   const message = userMessage('m-fail', { rpcId: 'rpc-fail' })
   addCandidate(h, message)
-  commitUserEvent(h, message)
+  commitUnfinishedTurn(h, message)
   assert.equal(run.phase, 'running')
   assert.equal(h.queue.size, 1)
 
@@ -2366,7 +2547,7 @@ test('GOAL_ALREADY_EXISTS from create is contained and leaves the run stopped wi
   const timer = h.clock.nextTimer()
   const message = userMessage('m-exists', { rpcId: 'rpc-exists' })
   addCandidate(h, message)
-  commitUserEvent(h, message)
+  commitUnfinishedTurn(h, message)
 
   assert.doesNotThrow(() => h.queue.flush())
   assert.equal(h.goals.createCalls.length, 1)
@@ -2398,7 +2579,7 @@ test('a non-complete goal discovered inside the microtask stops the run without 
   const message = userMessage('m-race', { rpcId: 'rpc-race' })
   addCandidate(h, message)
   const getCallsBefore = h.goals.getCalls.length
-  commitUserEvent(h, message)
+  commitUnfinishedTurn(h, message)
   assert.equal(run.phase, 'running')
   assert.equal(h.goals.createCalls.length, 0)
 
@@ -2430,7 +2611,7 @@ test('a completed goal is not treated as a conflict by the deferred creation che
   }
   const message = userMessage('m-after-complete', { rpcId: 'rpc-after' })
   addCandidate(h, message)
-  commitUserEvent(h, message)
+  commitUnfinishedTurn(h, message)
   h.queue.flush()
   assert.equal(h.goals.createCalls.length, 1)
   const run = h.runtime.runs.get(h.session.id)
@@ -2443,7 +2624,7 @@ test('deferred goal creation rechecks off, dispose, and the live agent before ap
   enable(offCase, ' on 1h')
   const offMessage = userMessage('m-off-race', { rpcId: 'rpc-off-race' })
   addCandidate(offCase, offMessage)
-  commitUserEvent(offCase, offMessage)
+  commitUnfinishedTurn(offCase, offMessage)
   assert.equal(offCase.queue.size, 1)
   offCase.runtime.command(invocation(offCase.agent, ' off'))
   offCase.queue.flush()
@@ -2456,7 +2637,7 @@ test('deferred goal creation rechecks off, dispose, and the live agent before ap
   const staleTimer = staleCase.clock.nextTimer()
   const staleMessage = userMessage('m-stale-race', { rpcId: 'rpc-stale-race' })
   addCandidate(staleCase, staleMessage)
-  commitUserEvent(staleCase, staleMessage)
+  commitUnfinishedTurn(staleCase, staleMessage)
   staleCase.env.agents.delete(staleCase.session.id)
   assert.doesNotThrow(() => staleCase.queue.flush())
   assert.equal(staleCase.goals.createCalls.length, 0)
@@ -2469,7 +2650,7 @@ test('deferred goal creation rechecks off, dispose, and the live agent before ap
   enable(disposeCase, ' on 1h')
   const disposeMessage = userMessage('m-dispose-race', { rpcId: 'rpc-dispose-race' })
   addCandidate(disposeCase, disposeMessage)
-  commitUserEvent(disposeCase, disposeMessage)
+  commitUnfinishedTurn(disposeCase, disposeMessage)
   disposeCase.runtime.dispose()
   assert.doesNotThrow(() => disposeCase.queue.flush())
   assert.equal(disposeCase.goals.createCalls.length, 0)
@@ -2502,7 +2683,7 @@ test('goal/changed complete synchronously completes the run and clears timer and
   assert.equal(h.env.commandExecutions.length, 0)
   assert.deepEqual(h.runtime.command(invocation(h.agent, ' off')), {
     kind: 'success',
-    text: 'Persistent mode is complete.',
+    text: 'LongTurn is complete.',
   })
 
   h.env.emit('goal/changed', {
@@ -2591,17 +2772,24 @@ test('dispose disarms a matching live goal, clears all resources and listeners, 
     'agent/inbox/claimed',
     'agent/inbox/discarded',
     'agent/inbox/inserted',
+    'agent/pre-step',
+    'agent/request-error',
+    'agent/request-finish',
+    'agent/turn-stopping',
     'goal/activation-changed',
     'goal/changed',
+    'llm/stream',
+    'longturn/active',
     'session/event',
     'subagent/end',
     'subagent/start',
+    'tools/result',
   ])
 
   for (const raw of ['', ' status', ' on', ' off', ' on 1h']) {
     assert.deepEqual(h.runtime.command(invocation(h.agent, raw)), {
       kind: 'error',
-      text: 'Persistent mode runtime is disposed',
+      text: 'LongTurn runtime is disposed',
     })
   }
   assert.equal(h.clock.activeTimers().length, 0)
@@ -2609,7 +2797,7 @@ test('dispose disarms a matching live goal, clears all resources and listeners, 
 
   assert.doesNotThrow(() => h.runtime.dispose())
   assert.equal(h.goals.disarmCalls.length, 1)
-  assert.equal(h.env.offEvents.length, 8)
+  assert.equal(h.env.offEvents.length, 15)
 })
 
 test('dispose clears an armed timer/candidates without disarming when no matching goal exists', (t) => {
@@ -2692,7 +2880,7 @@ test('stopRun queues reconciliation only for armed or disarm-fallback terminatio
   assert.equal(fallback.queue.size, 1)
   fallback.queue.flush()
   assert.equal(fallback.env.commandExecutions.length, 1)
-  assert.equal(fallback.env.commandExecutions[0].line, '/persistent off')
+  assert.equal(fallback.env.commandExecutions[0].line, '/longturn off')
 
   const armed = runtimeHarness(t)
   enable(armed, ' on 1h')
@@ -2700,7 +2888,7 @@ test('stopRun queues reconciliation only for armed or disarm-fallback terminatio
   assert.equal(armed.queue.size, 1)
   armed.queue.flush()
   assert.equal(armed.env.commandExecutions.length, 1)
-  assert.equal(armed.env.commandExecutions[0].line, '/persistent off')
+  assert.equal(armed.env.commandExecutions[0].line, '/longturn off')
 })
 
 test('off returns an error and keeps runtime and projection active when pause and disarm both fail', async (t) => {
@@ -2715,7 +2903,7 @@ test('off returns an error and keeps runtime and projection active when pause an
   })
   const run = h.runtime.runs.get(h.session.id)
   const timer = h.clock.nextTimer()
-  const result = await executeThroughService(h, '/persistent off')
+  const result = await executeThroughService(h, '/longturn off')
   assert.equal(result.kind, 'error')
   assert.match(result.text, /pause dead|disarm dead|stop/i)
   assert.equal(run.phase, 'running')
@@ -2729,7 +2917,7 @@ test('off returns an error and keeps runtime and projection active when pause an
   assert.equal(h.env.projectionView.active, true)
   assert.equal(h.env.projectionState.ownedGoalId, 'g1')
   assert.equal(h.env.commandExecutions.length, 2)
-  assert.equal(h.env.commandExecutions[1].line, '/persistent off')
+  assert.equal(h.env.commandExecutions[1].line, '/longturn off')
   await settleAsync()
   assert.equal(h.env.projectionView.active, true)
 })
@@ -2806,7 +2994,7 @@ test('goal/activation-changed stops only the owned disarmed goal and queues reco
   assert.equal(h.goals.pauseCalls.length, 0)
   h.queue.flush()
   assert.equal(h.env.commandExecutions.length, 1)
-  assert.equal(h.env.commandExecutions[0].line, '/persistent off')
+  assert.equal(h.env.commandExecutions[0].line, '/longturn off')
 })
 
 test('activation-changed for an already terminal goal does not queue a synthetic off', (t) => {
@@ -2915,7 +3103,7 @@ test('roundsLeft reads live owned goal progress dynamically and status text repo
 test('composite: armed expiry reconciles through the command log and real projection turns Off', async (t) => {
   const h = runtimeHarness(t, { config: { defaultBudget: '10s' } })
   registerCommandBridge(h)
-  const enabled = await executeThroughService(h, '/persistent on')
+  const enabled = await executeThroughService(h, '/longturn on')
   assert.equal(enabled.kind, 'success')
   assert.equal(h.env.projectionView.active, true)
   assert.equal(h.env.projectionState.ownedGoalId, null)
@@ -2934,7 +3122,7 @@ test('composite: armed expiry reconciles through the command log and real projec
   assert.equal(h.env.commandExecutions.length, 2)
   const reconciliation = h.env.commandExecutions[1]
   assert.equal(reconciliation.agent, h.agent)
-  assert.equal(reconciliation.line, '/persistent off')
+  assert.equal(reconciliation.line, '/longturn off')
   assert.deepEqual(reconciliation.submittedAttachments, [])
   assert.ok(reconciliation.signal instanceof AbortSignal)
   await settleAsync()
@@ -2942,7 +3130,7 @@ test('composite: armed expiry reconciles through the command log and real projec
   assert.equal(h.env.projectionState.ownedGoalId, null)
   const lastDone = h.env.sessionLog.filter((event) => event.type === 'command/done').at(-1)
   assert.equal(lastDone.data.kind, 'success')
-  assert.equal(lastDone.data.text, 'Persistent mode is expired.')
+  assert.equal(lastDone.data.text, 'LongTurn is expired.')
 })
 
 test('composite: goal creation failure reconciles through the command log and real projection turns Off', async (t) => {
@@ -2952,7 +3140,7 @@ test('composite: goal creation failure reconciles through the command log and re
     },
   })
   registerCommandBridge(h)
-  const enabled = await executeThroughService(h, '/persistent on')
+  const enabled = await executeThroughService(h, '/longturn on')
   assert.equal(enabled.kind, 'success')
   assert.equal(h.env.projectionView.active, true)
   const message = userMessage('composite-fail', {
@@ -2960,14 +3148,14 @@ test('composite: goal creation failure reconciles through the command log and re
     content: [{ type: 'text', text: 'This creation will fail' }],
   })
   addCandidate(h, message)
-  commitUserEvent(h, message)
+  commitUnfinishedTurn(h, message)
   assert.equal(h.queue.size, 1)
   h.queue.flush()
   const run = h.runtime.runs.get(h.session.id)
   assert.equal(run.phase, 'stopped')
   assert.match(run.lastError, /goal append failed/)
   assert.equal(h.env.commandExecutions.length, 2)
-  assert.equal(h.env.commandExecutions[1].line, '/persistent off')
+  assert.equal(h.env.commandExecutions[1].line, '/longturn off')
   await settleAsync()
   assert.equal(h.env.projectionView.active, false)
   assert.equal(h.env.projectionState.ownedGoalId, null)
@@ -2988,8 +3176,8 @@ test('composite: pause failure falls back to disarm, off succeeds, and real proj
     phase: 'active',
     activation: 'armed',
   }
-  const result = await executeThroughService(h, '/persistent off')
-  assert.deepEqual(result, { kind: 'success', text: 'Persistent mode stopped.' })
+  const result = await executeThroughService(h, '/longturn off')
+  assert.deepEqual(result, { kind: 'success', text: 'LongTurn stopped.' })
   assert.equal(run.phase, 'stopped')
   assert.equal(h.runtime.isActive(h.session.id), false)
   assert.equal(timer.cleared, true)
@@ -3018,7 +3206,7 @@ test('composite: driver disarm stops runtime and reconciles real projection to O
   assert.equal(h.env.projectionView.active, true)
   h.queue.flush()
   assert.equal(h.env.commandExecutions.length, 2)
-  assert.equal(h.env.commandExecutions[1].line, '/persistent off')
+  assert.equal(h.env.commandExecutions[1].line, '/longturn off')
   await settleAsync()
   assert.equal(h.env.projectionView.active, false)
   assert.equal(h.env.projectionState.ownedGoalId, null)
@@ -3084,13 +3272,13 @@ test('composite: unrelated goal terminal preserves On while owned goal terminal 
 
 test('composite: off then on clears the owned paused goal and the real projection returns On', async (t) => {
   const h = await setupCompositeRunning(t)
-  const off = await executeThroughService(h, '/persistent off')
+  const off = await executeThroughService(h, '/longturn off')
   assert.equal(off.kind, 'success')
   assert.equal(h.goals.currentGoal.phase, 'paused')
   assert.equal(h.env.projectionView.active, false)
   const pausedRevision = h.goals.currentGoal.revision
 
-  const on = await executeThroughService(h, '/persistent on')
+  const on = await executeThroughService(h, '/longturn on')
   assert.equal(on.kind, 'success', on.text)
   assert.equal(h.goals.clearCalls.length, 1)
   assert.deepEqual(h.goals.clearCalls[0].ref, {
@@ -3259,7 +3447,7 @@ test('checkpoint works while armed before goal creation and survives initial STA
     content: [{ type: 'text', text: 'Goal after armed checkpoint' }],
   })
   addCandidate(h, message)
-  commitUserEvent(h, message)
+  commitUnfinishedTurn(h, message)
   h.queue.flush()
   assert.equal(run.phase, 'running')
   const text = fs.readFileSync(run.statePath, 'utf8')
@@ -3303,7 +3491,7 @@ test('lifecycle snapshots persist armed, running, checkpoint, and terminal state
     content: [{ type: 'text', text: 'Snapshot objective' }],
   })
   addCandidate(h, message)
-  commitUserEvent(h, message)
+  commitUnfinishedTurn(h, message)
   h.queue.flush()
   assert.deepEqual(
     fs.readdirSync(path.dirname(run.statePath)).sort(),
@@ -3314,6 +3502,7 @@ test('lifecycle snapshots persist armed, running, checkpoint, and terminal state
     status: 'running',
     goalId: 'g1',
     objective: 'Snapshot objective',
+    work: newWork('Snapshot objective'),
   })
 
   h.clock.advance(5_000)
@@ -3323,6 +3512,7 @@ test('lifecycle snapshots persist armed, running, checkpoint, and terminal state
     status: 'running',
     goalId: 'g1',
     objective: 'Snapshot objective',
+    work: newWork('Snapshot objective'),
     checkpointText: 'snapshot progress',
     checkpointUpdatedAt: START_NOW + 5_000,
     updatedAt: START_NOW + 5_000,
@@ -3364,7 +3554,7 @@ test('complete, expiry, and failed goal creation snapshots are terminal', (t) =>
   enable(failed, ' on 1h')
   const message = userMessage('snapshot-failure-message', { rpcId: 'rpc-snapshot-failure' })
   addCandidate(failed, message)
-  commitUserEvent(failed, message)
+  commitUnfinishedTurn(failed, message)
   failed.queue.flush()
   const failedSnapshot = failed.runtime.store.readSnapshot(failed.session.id)
   assert.equal(failedSnapshot.status, 'stopped')
@@ -3408,6 +3598,9 @@ test('dispose persists suspended snapshots and STATE with previousPhase instead 
     deadlineAt: START_NOW + HOUR,
     goalId: 'g1',
     objective: 'Finish the task',
+    work: newWork('Finish the task'),
+    monitor: { reason: 'dispose wait', nextCheckAt: START_NOW + 65_000, resultReady: false },
+    pendingChecks: [{ reason: 'dispose wait', until: START_NOW + 65_000 }],
     checkpointText: 'saved before shutdown',
     checkpointUpdatedAt: START_NOW + 5_000,
     statePath: run.statePath,
@@ -3498,6 +3691,7 @@ test('restoreSuspended resumes a suspended running goal, rebuilds the run, and p
     deadlineAt: START_NOW + HOUR,
     goalId: 'g1',
     objective: 'Recovered task',
+    work: newWork('Recovered task'),
     checkpointText: 'Recovered checkpoint',
     checkpointUpdatedAt: START_NOW - 1_000,
     statePath: seeded.statePath,
@@ -4271,7 +4465,7 @@ test('attachment-only first user message creates a goal with placeholder objecti
     content: [],
   })
   addCandidate(h, empty)
-  commitUserEvent(h, empty)
+  commitUnfinishedTurn(h, empty)
   h.queue.flush()
   assert.equal(run.phase, 'armed')
   assert.equal(run.goalId, null)
@@ -4285,7 +4479,7 @@ test('attachment-only first user message creates a goal with placeholder objecti
     ],
   })
   addCandidate(h, attachment)
-  commitUserEvent(h, attachment)
+  commitUnfinishedTurn(h, attachment)
   h.queue.flush()
   assert.equal(run.phase, 'running')
   assert.equal(run.goalId, 'g1')
@@ -4301,7 +4495,7 @@ test('attachment-only first user message creates a goal with placeholder objecti
   )
 })
 
-test('/persistent cleanup defaults to 30 days, accepts whole days, protects current runs, and reports counts', (t) => {
+test('/longturn cleanup defaults to 30 days, accepts whole days, protects current runs, and reports counts', (t) => {
   const h = setupRunning(t, { config: { defaultBudget: '1h' } })
   const store = h.runtime.store
   const snapshot = (sessionId, status, updatedAt) => ({
@@ -4329,7 +4523,7 @@ test('/persistent cleanup defaults to 30 days, accepts whole days, protects curr
     ['old-paused', 'paused', START_NOW - 60 * DAY],
   ]) {
     store.saveSnapshot(sessionId, snapshot(sessionId, status, updatedAt))
-    fs.writeFileSync(store.statePath(sessionId), '# Persistent Mode STATE\n')
+    fs.writeFileSync(store.statePath(sessionId), '# LongTurn STATE\n')
   }
 
   const skipped = h.runtime.command(invocation(h.agent, ' cleanup -1'))
@@ -4768,7 +4962,7 @@ test('resume validates paused state and reports unavailable or complete goals wi
   enable(resumeFails, ' on 1h')
   const message = userMessage('pause-resume-fail', { rpcId: 'rpc-pause-resume-fail' })
   addCandidate(resumeFails, message)
-  commitUserEvent(resumeFails, message)
+  commitUnfinishedTurn(resumeFails, message)
   resumeFails.queue.flush()
   resumeFails.clock.advance(3_000)
   assert.equal(resumeFails.runtime.command(invocation(resumeFails.agent, ' pause')).kind, 'success')
@@ -4804,7 +4998,7 @@ test('resume validates paused state and reports unavailable or complete goals wi
 test('resume timer scheduling failure keeps runtime and projection paused without calling goals.resume', async (t) => {
   const h = await setupCompositeRunning(t, { config: { defaultBudget: '1h' } })
   h.clock.advance(10_000)
-  const paused = await executeThroughService(h, '/persistent pause')
+  const paused = await executeThroughService(h, '/longturn pause')
   assert.equal(paused?.kind, 'success')
   const run = h.runtime.runs.get(h.session.id)
   const pausedView = { ...h.env.projectionView }
@@ -4823,7 +5017,7 @@ test('resume timer scheduling failure keeps runtime and projection paused withou
   }
   let result
   try {
-    result = await executeThroughService(h, '/persistent resume')
+    result = await executeThroughService(h, '/longturn resume')
   } finally {
     h.runtime.deps.setTimeout = originalSetTimeout
   }
@@ -4851,7 +5045,7 @@ test('goals.resume failure after timer scheduling clears provisional timers and 
     },
   })
   h.clock.advance(10_000)
-  const paused = await executeThroughService(h, '/persistent pause')
+  const paused = await executeThroughService(h, '/longturn pause')
   assert.equal(paused?.kind, 'success')
   const run = h.runtime.runs.get(h.session.id)
   const pausedView = { ...h.env.projectionView }
@@ -4861,7 +5055,7 @@ test('goals.resume failure after timer scheduling clears provisional timers and 
   const stateBefore = fs.readFileSync(run.statePath, 'utf8')
   const timerHistoryBefore = h.clock.timers.length
 
-  const result = await executeThroughService(h, '/persistent resume')
+  const result = await executeThroughService(h, '/longturn resume')
   assert.equal(result?.kind, 'error')
   assert.match(result.text, /goal resume rejected after timers|Failed to resume/i)
   assert.equal(h.goals.resumeCalls.length, 1)
@@ -5078,7 +5272,7 @@ test('terminal lifecycle finalizes the STATE.md status line', (t) => {
   const failedRun = failed.runtime.runs.get(failed.session.id)
   const message = userMessage('state-failure-message', { rpcId: 'rpc-state-failure' })
   addCandidate(failed, message)
-  commitUserEvent(failed, message)
+  commitUnfinishedTurn(failed, message)
   failed.queue.flush()
   assert.ok(fs.readFileSync(failedRun.statePath, 'utf8').includes('- status: stopped'))
 })
@@ -5296,7 +5490,7 @@ test('discarded and consumed user messages no longer short-circuit wait', async 
   const consumed = userMessage('event-consumed', { rpcId: 'rpc-event-consumed' })
   addCandidate(h, consumed)
   assert.equal(run.pendingUserIds.has('event-consumed'), true)
-  commitUserEvent(h, consumed)
+  commitUnfinishedTurn(h, consumed)
   assert.equal(run.pendingUserIds.has('event-consumed'), false)
   assert.equal(run.resting, null)
 })
@@ -5570,16 +5764,17 @@ test('index exports the required inject list and apply registers command, projec
     'agents',
     'sessionProjections',
     'tools',
+    'llm',
   ])
   assert.equal(typeof indexPlugin.apply, 'function')
 
   const env = applyPlugin(t)
   assert.equal(env.registrations.commands.length, 1)
   const command = env.registrations.commands[0]
-  assert.equal(command.name, 'persistent')
+  assert.equal(command.name, 'longturn')
   assert.equal(
     command.description,
-    'Persistent mode: on [duration], off, pause, resume, wake, budget <duration>, cleanup [days], status',
+    'LongTurn: on [duration|auto] [text], off, pause, resume, wake, budget <duration|auto>, drop <id>, cleanup [days], status',
   )
   assert.notEqual(command.recordInput, false)
   assert.equal(typeof command.handler, 'function')
@@ -5587,7 +5782,7 @@ test('index exports the required inject list and apply registers command, projec
   assert.equal(env.registrations.projections.length, 1)
   const registeredProjection = env.registrations.projections[0]
   assert.notEqual(registeredProjection, persistentModeProjection)
-  assert.equal(registeredProjection.key, 'persistentMode')
+  assert.equal(registeredProjection.key, 'longTurn')
   assert.equal(registeredProjection.stateVersion, 3)
   let projectionState = registeredProjection.init({}, 0)
   projectionState = registeredProjection.apply(
@@ -5602,7 +5797,7 @@ test('index exports the required inject list and apply registers command, projec
 
   assert.equal(env.registrations.sections.length, 1)
   const section = env.registrations.sections[0]
-  assert.equal(section.name, 'persistent:policy')
+  assert.equal(section.name, 'longturn:policy')
   assert.equal(section.order, 700)
   assert.equal(section.interpolate, false)
   assert.equal(typeof section.text, 'function')
@@ -5610,10 +5805,11 @@ test('index exports the required inject list and apply registers command, projec
   assert.deepEqual(
     env.registrations.tools.map((tool) => tool.name),
     [
-      'persistent_clock',
-      'persistent_checkpoint',
-      'persistent_wait',
-      'persistent_watch_file',
+      'longturn_clock',
+      'longturn_checkpoint',
+      'longturn_wait',
+      'longturn_watch_file',
+      'longturn_finish',
     ],
   )
   for (const tool of env.registrations.tools) {
@@ -5622,7 +5818,9 @@ test('index exports the required inject list and apply registers command, projec
     assert.equal(typeof tool.output.render, 'function')
   }
 
-  assert.equal(env.effectDisposers.length, 7)
+  assert.equal(env.registrations.context.name, 'longturn:time')
+  assert.equal(env.registrations.context.required, true)
+  assert.equal(env.effectDisposers.length, 9)
   for (const disposer of env.effectDisposers) {
     assert.equal(typeof disposer, 'function')
     assert.equal(typeof disposer.then, 'undefined')
@@ -5635,7 +5833,7 @@ test('index registers the owner HTTP control route and silent controls leave the
   const route = env.routes[0]
   assert.equal(route.kind, 'exact')
   assert.equal(route.auth, 'required')
-  assert.equal(route.path, '/persistent-mode/control')
+  assert.equal(route.path, '/longturn/control')
   const owner = { principal: { kind: 'owner' } }
   const response = () => ({
     status: null,
@@ -5649,7 +5847,7 @@ test('index registers the owner HTTP control route and silent controls leave the
   })
   const post = {
     method: 'POST',
-    url: '/persistent-mode/control',
+    url: '/longturn/control',
     headers: { 'content-type': 'application/json' },
     async *[Symbol.asyncIterator]() {
       yield Buffer.from(JSON.stringify({ sessionId: env.sessionId, action: 'on', budget: '30m' }))
@@ -5669,7 +5867,7 @@ test('index registers the owner HTTP control route and silent controls leave the
 
   const get = {
     method: 'GET',
-    url: `/persistent-mode/control?sessionId=${env.sessionId}`,
+    url: `/longturn/control?sessionId=${env.sessionId}`,
     headers: {},
     async *[Symbol.asyncIterator]() {},
   }
@@ -5714,7 +5912,7 @@ test('index prompt reflects runtime wrap-up status', async (t) => {
   await command.handler(invocation(env.agent, ' off'))
 })
 
-test('index prompt is empty off-session and off-mode, then includes Persistent Mode and budget after on', async (t) => {
+test('index prompt is empty off-session and off-mode, then includes LongTurn and budget after on', async (t) => {
   const env = applyPlugin(t, {
     defaultBudget: '30s',
     defaultMaxGoalRounds: 17,
@@ -5729,7 +5927,7 @@ test('index prompt is empty off-session and off-mode, then includes Persistent M
   const on = await command.handler(invocation(env.agent, ' on'))
   assert.equal(on.kind, 'success')
   const activeText = section.text({ session: env.session })
-  assert.match(activeText, /Persistent Mode/)
+  assert.match(activeText, /LongTurn/)
   assert.match(activeText, /Remaining budget: .+\. Rounds left: 17\./)
   assert.ok(activeText.includes('emulated orchestration'))
   assert.equal(activeText.includes('## Recovery after restart'), false)
@@ -5737,7 +5935,7 @@ test('index prompt is empty off-session and off-mode, then includes Persistent M
   assert.equal(section.text({ session: { id: 'other-session' } }), '')
 
   const off = await command.handler(invocation(env.agent, ' off'))
-  assert.deepEqual(off, { kind: 'success', text: 'Persistent mode stopped.' })
+  assert.deepEqual(off, { kind: 'success', text: 'LongTurn stopped.' })
   assert.equal(section.text({ session: env.session }), '')
 })
 
@@ -5760,7 +5958,9 @@ test('index prompt stays active through the first user turn and clears when the 
   const messageEvent = sessionEvent(message)
   env.appendEvent(messageEvent)
   env.emit('session/event', env.session, messageEvent)
-  assert.match(section.text({ session: env.session }), /Persistent Mode/)
+  assert.equal(env.goals.createCalls.length, 0)
+  env.emit('session/event', env.session, turnEndSessionEvent())
+  assert.match(section.text({ session: env.session }), /LongTurn/)
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(env.goals.createCalls.length, 1)
   assert.equal(env.goals.createCalls[0].request.objective, 'Index integration task')
@@ -5794,6 +5994,8 @@ test('index prompt reads live goal round progress through runtime.roundsLeft', a
   const messageEvent = sessionEvent(message)
   env.appendEvent(messageEvent)
   env.emit('session/event', env.session, messageEvent)
+  assert.equal(env.goals.createCalls.length, 0)
+  env.emit('session/event', env.session, turnEndSessionEvent())
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(env.goals.createCalls.length, 1)
   assert.match(section.text({ session: env.session }), /Rounds left: 9\./)
@@ -5815,7 +6017,7 @@ test('index prompt clears and projection turns Off when the driver disarms the l
   const signal = new AbortController().signal
   const enabled = await env.ctx.commands.execute(
     env.agent,
-    '/persistent on',
+    '/longturn on',
     [],
     signal,
   )
@@ -5830,10 +6032,12 @@ test('index prompt clears and projection turns Off when the driver disarms the l
   const messageEvent = sessionEvent(message)
   env.appendEvent(messageEvent)
   env.emit('session/event', env.session, messageEvent)
+  assert.equal(env.goals.createCalls.length, 0)
+  env.emit('session/event', env.session, turnEndSessionEvent())
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(env.goals.createCalls.length, 1)
   assert.equal(env.projectionState.ownedGoalId, 'g1')
-  assert.match(section.text({ session: env.session }), /Persistent Mode/)
+  assert.match(section.text({ session: env.session }), /LongTurn/)
 
   env.goals.disarm(env.agent)
   assert.equal(section.text({ session: env.session }), '')
@@ -5853,13 +6057,13 @@ test('index tools operate on the active runtime, inject checkpoints into prompt,
   const signal = new AbortController().signal
   const enabled = await env.ctx.commands.execute(
     env.agent,
-    '/persistent on',
+    '/longturn on',
     [],
     signal,
   )
   assert.equal(enabled?.result?.kind, 'success')
 
-  const clockValue = await tools.persistent_clock.execute(
+  const clockValue = await tools.longturn_clock.execute(
     {},
     { agent: env.agent, signal },
   )
@@ -5871,7 +6075,7 @@ test('index tools operate on the active runtime, inject checkpoints into prompt,
   assert.equal(env.registrations.sections[0].text({ session: env.session })
     .includes('## Saved progress checkpoint'), false)
 
-  const checkpointValue = await tools.persistent_checkpoint.execute(
+  const checkpointValue = await tools.longturn_checkpoint.execute(
     { summary: '  tool checkpoint  ' },
     { agent: env.agent, signal },
   )
@@ -5885,11 +6089,11 @@ test('index tools operate on the active runtime, inject checkpoints into prompt,
   assert.ok(persisted.includes('- status: armed'))
 
   const controller = new AbortController()
-  const waiting = tools.persistent_wait.execute(
+  const waiting = tools.longturn_wait.execute(
     { seconds: 30, reason: '  tool rest  ' },
     { agent: env.agent, signal: controller.signal },
   )
-  const restingClock = await tools.persistent_clock.execute(
+  const restingClock = await tools.longturn_clock.execute(
     {},
     { agent: env.agent, signal },
   )
@@ -5898,30 +6102,30 @@ test('index tools operate on the active runtime, inject checkpoints into prompt,
   controller.abort()
   await assert.rejects(waiting, (error) => error?.name === 'AbortError')
   assert.equal(
-    (await tools.persistent_clock.execute({}, { agent: env.agent, signal })).resting,
+    (await tools.longturn_clock.execute({}, { agent: env.agent, signal })).resting,
     null,
   )
 
   const off = await env.ctx.commands.execute(
     env.agent,
-    '/persistent off',
+    '/longturn off',
     [],
     signal,
   )
   assert.equal(off?.result?.kind, 'success')
   await assert.rejects(
-    tools.persistent_clock.execute({}, { agent: env.agent, signal }),
+    tools.longturn_clock.execute({}, { agent: env.agent, signal }),
     /active/i,
   )
   await assert.rejects(
-    tools.persistent_checkpoint.execute(
+    tools.longturn_checkpoint.execute(
       { summary: 'too late' },
       { agent: env.agent, signal },
     ),
     /active/i,
   )
   await assert.rejects(
-    tools.persistent_wait.execute(
+    tools.longturn_wait.execute(
       { seconds: 1, reason: 'too late' },
       { agent: env.agent, signal },
     ),
@@ -5972,7 +6176,7 @@ test('index automatically restores suspended snapshots when ctx.get provides ses
   assert.deepEqual(controller.calls, [SESSION_ID])
   assert.equal(store.readSnapshot(SESSION_ID).status, 'armed')
   const prompt = env.registrations.sections[0].text({ session: env.session })
-  assert.ok(prompt.includes('# Persistent Mode'))
+  assert.ok(prompt.includes('# LongTurn'))
   assert.ok(prompt.includes('## Saved progress checkpoint'))
   assert.ok(prompt.includes('restored checkpoint'))
   assert.ok(prompt.includes('emulated orchestration'))
@@ -6095,7 +6299,9 @@ test('disposing the plugin effects removes command and prompt and disposes the r
   const command = env.registrations.commands[0]
   const section = env.registrations.sections[0]
   await command.handler(invocation(env.agent, ' on'))
-  assert.match(section.text({ session: env.session }), /Persistent Mode/)
+  assert.match(section.text({ session: env.session }), /LongTurn/)
+  assert.equal(env.handlers.get('longturn/active')(env.session.id), true)
+  assert.equal(env.handlers.get('longturn/active')('other-session'), false)
 
   const disposers = [...env.effectDisposers].reverse()
   env.effectDisposers.length = 0
@@ -6103,13 +6309,13 @@ test('disposing the plugin effects removes command and prompt and disposes the r
 
   assert.equal(env.disposeCounts.command, 1)
   assert.equal(env.disposeCounts.section, 1)
-  assert.equal(env.disposeCounts.tools, 4)
+  assert.equal(env.disposeCounts.tools, 5)
   assert.equal(env.handlers.size, 0)
   assert.equal(section.text({ session: env.session }), '')
   const afterDispose = await command.handler(invocation(env.agent, ' status'))
   assert.deepEqual(afterDispose, {
     kind: 'error',
-    text: 'Persistent mode runtime is disposed',
+    text: 'LongTurn runtime is disposed',
   })
 })
 
@@ -6341,7 +6547,7 @@ test('running restore cold-resumes only interrupted local continuable subagents 
     assert.equal(sent.sender, h.agent)
     assert.deepEqual(sent.content, [{
       type: 'text',
-      text: '[Persistent Mode recovery] The host restarted while you were working and your previous turn was interrupted. Resume your assigned task from the saved conversation and current workspace. Re-check uncertain side effects before retrying; do not redo completed work. Report your result as usual.',
+      text: '[LongTurn recovery] The host restarted while you were working and your previous turn was interrupted. Resume your assigned task from the saved conversation and current workspace. Re-check uncertain side effects before retrying; do not redo completed work. Report your result as usual.',
     }])
     assert.ok(sent.options.signal instanceof AbortSignal)
     assert.equal(sent.options.signal.aborted, false)
@@ -6515,7 +6721,7 @@ test('one subagent observation or send failure is reported without blocking othe
   assert.ok(h.env.warnings.some((args) => args.some((arg) => String(arg).includes('send-fails'))))
 })
 
-test('paused restore waits to reconstruct until /persistent resume and sends the configured recovery message before rearming', async (t) => {
+test('paused restore waits to reconstruct until /longturn resume and sends the configured recovery message before rearming', async (t) => {
   const order = []
   const services = createSubagentRecoveryServices([subagentChild('paused-child')], {
     observations: {
@@ -6666,7 +6872,7 @@ function activeProjectionState() {
   }
 }
 
-test('concurrent /persistent resume calls await the same in-flight reconstruction and rearm the goal once', async (t) => {
+test('concurrent /longturn resume calls await the same in-flight reconstruction and rearm the goal once', async (t) => {
   let releaseSend
   let markSendEntered
   const sendEntered = new Promise((resolve) => {
@@ -6768,7 +6974,7 @@ test('gated running restore revalidates after reconstruction and never resumes a
   assert.equal(run.paused, false)
   assert.equal(run.recoveredFromRestart, true)
 
-  const pauseResult = await executeThroughService(h, '/persistent pause')
+  const pauseResult = await executeThroughService(h, '/longturn pause')
   assert.equal(pauseResult?.kind, 'success', pauseResult?.text)
   const restoreReport = await restoring
   assert.deepEqual(restoreReport.restored, [])
@@ -6804,7 +7010,7 @@ test('gated running restore revalidates after reconstruction and does not rearm 
   const restoring = h.runtime.restoreSuspended(makeRestoreController(h))
   await gated.entered
   const run = h.runtime.runs.get(h.session.id)
-  const offResult = await executeThroughService(h, '/persistent off')
+  const offResult = await executeThroughService(h, '/longturn off')
   assert.equal(offResult?.kind, 'success', offResult?.text)
   const restoreReport = await restoring
   assert.deepEqual(restoreReport.restored, [])
@@ -6968,7 +7174,7 @@ test('budget command updates an active armed run, recomputes wrap-up, and preser
   const deadline = now + 30 * MINUTE
   assert.deepEqual(result, {
     kind: 'success',
-    text: `Persistent budget updated. Remaining: 30m 00s. Deadline: ${new Date(deadline).toISOString()}.`,
+    text: `LongTurn budget updated. Remaining: 30m 00s. Deadline: ${new Date(deadline).toISOString()}.`,
   })
   assert.equal(run.phase, 'armed')
   assert.equal(run.paused, false)
@@ -7016,7 +7222,7 @@ test('budget command updates an active running run without changing its start or
   const deadline = now + 3 * DAY
   assert.deepEqual(result, {
     kind: 'success',
-    text: `Persistent budget updated. Remaining: 72h 00m. Deadline: ${new Date(deadline).toISOString()}.`,
+    text: `LongTurn budget updated. Remaining: 72h 00m. Deadline: ${new Date(deadline).toISOString()}.`,
   })
   assert.equal(run.phase, 'running')
   assert.equal(run.budgetMs, 3 * DAY)
@@ -7076,7 +7282,7 @@ test('budget command while paused changes budget and frozen remaining without ti
   const result = h.runtime.command(invocation(h.agent, ' budget 7d'))
   assert.deepEqual(result, {
     kind: 'success',
-    text: `Persistent budget updated. Remaining: 168h 00m. Deadline: ${new Date(frozenDeadline).toISOString()}.`,
+    text: `LongTurn budget updated. Remaining: 168h 00m. Deadline: ${new Date(frozenDeadline).toISOString()}.`,
   })
   assert.equal(run.paused, true)
   assert.equal(run.phase, 'running')
@@ -7122,7 +7328,7 @@ test('budget command rejects inactive sessions and malformed durations without t
   for (const raw of ['budget 1h', 'budget 30m']) {
     assert.deepEqual(h.runtime.command(invocation(h.agent, raw)), {
       kind: 'error',
-      text: 'Persistent mode is not active. Turn it on first with /persistent on.',
+      text: 'LongTurn is not active. Turn it on first with /longturn on.',
     })
   }
   enable(h, ' on 1h')
@@ -7157,7 +7363,7 @@ test('budget command rejects inactive sessions and malformed durations without t
   assert.equal(h.runtime.command(invocation(h.agent, ' off')).kind, 'success')
   assert.deepEqual(h.runtime.command(invocation(h.agent, ' budget 1h')), {
     kind: 'error',
-    text: 'Persistent mode is not active. Turn it on first with /persistent on.',
+    text: 'LongTurn is not active. Turn it on first with /longturn on.',
   })
 })
 
@@ -7269,7 +7475,7 @@ test('three identical tool-free Goal replies pause only consecutive unsteered ro
   reply()
   reply()
   assert.equal(h.runtime.isActive(h.session.id), true)
-  reply()
+  reply({ type: 'user/message', data: { source: { kind: 'stop-that-shit' } } })
   assert.equal(h.runtime.status(h.session.id).pauseReason, 'repeated-reply')
   assert.equal(h.goals.currentGoal.activation, 'disarmed')
   assert.equal(h.runtime.isActive(h.session.id), false)
@@ -7288,4 +7494,318 @@ test('native Goal resume restarts the frozen budget without issuing a second res
   assert.equal(h.goals.resumeCalls.length, 1)
   assert.equal(h.runtime.clock(h.session.id).remainingMs, 48 * MINUTE)
   assert.equal(h.runtime.isActive(h.session.id), true)
+})
+
+
+test('tool results keep productive work in the same turn beyond eight reminders', t => {
+  const h = inlineRun(t)
+  for (let step = 1; step <= 12; step++) {
+    h.stopStep(step, 'Working through the checklist')
+    h.event({ type: 'tool/result', data: { turn: 1, step } })
+  }
+  assert.equal(h.steering.length, 12)
+  h.runtime.finish(h.agent.id, 'complete', '12 checks verified')
+  h.stopStep(13, 'Delivered')
+  h.event(turnEndSessionEvent())
+  h.queue.flush()
+  assert.equal(h.goals.createCalls.length, 0)
+  assert.equal(h.runtime.status(h.agent.id).phase, 'complete')
+})
+
+test('auto refresh occurs once on active work, never on a status read, a pause or a fixed budget', t => {
+  const h = inlineRun(t)
+  const id = h.session.id
+  assert.equal(h.runtime.command(invocation(h.agent, 'budget auto')).kind, 'success')
+  const first = h.runtime.clock(id).deadlineAt
+  assert.equal(first, START_NOW + 24 * HOUR)
+  h.clock.advance(12 * HOUR)
+  assert.equal(h.runtime.clock(id).deadlineAt, first)
+  h.event({ type: 'step/start', data: { turn: 1, step: 2 } })
+  const refreshed = h.runtime.clock(id).deadlineAt
+  assert.equal(refreshed, first + 12 * HOUR)
+  assert.equal(h.runtime.store.readSnapshot(id).deadlineAt, refreshed)
+  h.clock.advance(500)
+  const feedback = userMessage('correction', { content: [{ type: 'text', text: 'Use the Friday plan' }] })
+  commitUserEvent(h, feedback)
+  h.event({ type: 'compaction/end' })
+  h.event({ type: 'step/start', data: { turn: 1, step: 3 } })
+  assert.equal(h.runtime.clock(id).deadlineAt, refreshed)
+  assert.match(h.runtime.timeContext(id), /Friday plan/)
+  assert.ok(h.runtime.timeContext(id).includes(new Date(refreshed).toISOString()))
+  assert.equal(h.runtime.command(invocation(h.agent, 'budget 24h')).kind, 'success')
+  const fixed = h.runtime.clock(id).deadlineAt
+  h.clock.advance(13 * HOUR)
+  h.event({ type: 'step/start', data: { turn: 1, step: 4 } })
+  assert.equal(h.runtime.clock(id).deadlineAt, fixed)
+  h.runtime.pause(id)
+  h.clock.advance(14 * HOUR)
+  h.event({ type: 'step/start', data: { turn: 1, step: 5 } })
+  assert.equal(h.runtime.status(id).deadlineAt, fixed)
+  assert.equal(h.runtime.timeContext(id), '')
+})
+
+test('clock snapshots stay stable across quick steps and file waits yield to pending feedback', async t => {
+  const h = inlineRun(t)
+  const id = h.session.id
+  h.clock.advance(60_000 - h.clock.now() % 60_000)
+  const snapshot = h.runtime.timeContext(id)
+  h.clock.advance(10_000)
+  assert.equal(h.runtime.timeContext(id), snapshot)
+  h.clock.advance(50_000)
+  assert.notEqual(h.runtime.timeContext(id), snapshot)
+  addCandidate(h, userMessage('do not wait'))
+  const file = h.runtime.store.statePath(id)
+  const result = await h.runtime.watchFile(id, file, 120, 'check the file')
+  assert.deepEqual(result, { path: file, reason: 'check the file', watched: false, changed: false, elapsedMs: 0, endedBy: 'user' })
+  assert.equal(h.runtime.status(id).resting, undefined)
+})
+
+test('a rolling wait keeps its scheduled check even when no model step runs for a day', async t => {
+  const h = runtimeHarness(t)
+  const id = h.session.id
+  enable(h, ' on auto')
+  assert.equal(h.clock.nextTimer().delay, 24 * HOUR)
+  h.clock.advance(HOUR)
+  h.env.emit('session/event', h.session, turnStartSessionEvent())
+  const message = userMessage('original')
+  addCandidate(h, message)
+  commitUserEvent(h, message)
+  h.queue.flush()
+  assert.equal(h.runtime.clock(id).deadlineAt, START_NOW + 25 * HOUR)
+  h.clock.advance(HOUR)
+  const sleeping = h.runtime.wait(id, 86400, 'check tomorrow')
+  const checkAt = START_NOW + 26 * HOUR
+  assert.equal(h.runtime.status(id).resting.until, checkAt)
+  const timer = h.clock.activeTimers().find(timer => timer.delay === 12 * HOUR)
+  assert.ok(timer)
+  h.clock.advance(11 * HOUR)
+  h.clock.fireTimer(timer)
+  assert.equal(h.runtime.clock(id).deadlineAt, START_NOW + 37 * HOUR)
+  assert.equal(h.runtime.store.readSnapshot(id).pendingChecks[0].until, checkAt)
+  assert.equal(h.goals.createCalls.length, 0)
+  h.runtime.command(invocation(h.agent, 'budget 30m'))
+  assert.equal(h.clock.activeTimers().some(timer => timer.delay === 12 * HOUR), false)
+  h.clock.advance(HOUR / 2)
+  h.clock.fireTimer(h.clock.activeTimers().find(timer => timer.delay === HOUR / 2))
+  assert.equal((await sleeping).endedBy, 'expired')
+  assert.equal(h.runtime.status(id).phase, 'expired')
+})
+
+test('cold restore preserves the outstanding check without spending a Goal round before it is due', async t => {
+  const first = inlineRun(t)
+  const id = first.session.id
+  const waiting = first.runtime.wait(id, 60, 'CI pending', undefined, false,
+    { stopWhen: 'all jobs finished', lastStatus: 'build passed', resultReady: true })
+  first.runtime.dispose()
+  assert.equal((await waiting).endedBy, 'disposed')
+  const h = runtimeHarness(t, { store: first.runtime.store, agentAbsent: true, config: { autoResumeAfterRestart: false } })
+  h.clock.advance(18_500)
+  await h.runtime.restoreSuspended(makeRestoreController(h))
+  assert.equal(h.runtime.status(id).paused, true)
+  assert.equal(h.clock.activeTimers().length, 0)
+  assert.equal((await h.runtime.resume(id)).kind, 'success')
+  assert.equal(h.goals.createCalls.length, 0)
+  assert.equal(h.runtime.status(id).resting.until, START_NOW + 60_000)
+  assert.match(h.runtime.timeContext(id), /all jobs finished/)
+  const timer = h.clock.activeTimers().find(timer => timer.delay === 41_500)
+  assert.ok(timer)
+  h.clock.advance(41_500)
+  h.clock.fireTimer(timer)
+  await settleAsync()
+  assert.equal(h.goals.createCalls.length, 1)
+  const snapshot = h.runtime.store.readSnapshot(id)
+  assert.equal(snapshot.pendingChecks, undefined)
+  assert.equal(snapshot.monitor.lastWake, 'timer')
+  assert.equal(snapshot.monitor.resultReady, true)
+  assert.equal(snapshot.monitor.lastStatus, 'build passed')
+})
+
+test('a changed file during downtime wakes the restored check immediately, without resetting its baseline', async t => {
+  const first = inlineRun(t)
+  const id = first.session.id
+  const file = first.runtime.store.statePath(id) + '.signal'
+  const pending = first.runtime.watchFile(id, file, 120, 'Wait for report', undefined, { stopWhen: 'report exists' })
+  first.runtime.dispose()
+  await pending
+  fs.writeFileSync(file, 'ready')
+  const h = runtimeHarness(t, { store: first.runtime.store, agentAbsent: true })
+  await h.runtime.restoreSuspended(makeRestoreController(h))
+  await settleAsync()
+  assert.equal(h.runtime.status(id).monitor.lastWake, 'changed')
+  assert.equal(h.goals.createCalls.length, 1)
+  assert.equal(h.runtime.status(id).resting, undefined)
+})
+
+test('recovered Goal sleeps until woken and a later cancellation cannot re-arm it', async t => {
+  const h = runtimeHarness(t, { agentAbsent: true })
+  const id = h.session.id
+  h.goals.currentGoal = makeRestoreGoal()
+  makePersistedRunSnapshot(h, { pendingChecks: [{ until: START_NOW + 30_000, reason: 'Review' }] })
+  await h.runtime.restoreSuspended(makeRestoreController(h))
+  assert.equal(h.goals.resumeCalls.length, 0)
+  assert.equal(h.runtime.status(id).resting.reason, 'Review')
+  assert.equal(h.runtime.command(invocation(h.agent, 'wake')).kind, 'success')
+  await settleAsync()
+  assert.equal(h.goals.resumeCalls.length, 1)
+  assert.equal(h.runtime.status(id).monitor.lastWake, 'wake')
+  const waiting = h.runtime.wait(id, 20, 'Review')
+  h.runtime.pause(id)
+  await waiting
+  await h.runtime.resume(id)
+  assert.equal(h.runtime.status(id).resting.reason, 'Review')
+  h.runtime.command(invocation(h.agent, 'off'))
+  await settleAsync()
+  assert.equal(h.goals.resumeCalls.length, 1)
+  assert.equal(h.runtime.store.readSnapshot(id).pendingChecks, undefined)
+})
+
+function reviewHarness(t, objective, responses, options = {}) {
+  const h = inlineRun(t, objective, options)
+  const calls = []
+  h.requests = calls
+  h.agent.model = { current: () => ({ provider: 'selected', model: 'writer', reasoningEffort: 'medium' }) }
+  h.ctx.llm = {
+    async *stream(request) {
+      calls.push(request)
+      const response = responses.shift()
+      if (typeof response === 'function') {
+        await response(request)
+        return
+      }
+      const text = typeof response === 'string' ? response : JSON.stringify(response)
+      yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  }
+  h.observe = (name, args, value, extra = {}) => h.env.emit('tools/result',
+    { name, agent: h.agent, arguments: args, callId: 'result', ...extra }, { isError: false, value })
+  h.endTurn = () => {
+    h.event(turnEndSessionEvent())
+    h.queue.flush()
+    return h.runtime.status(h.session.id)
+  }
+  h.beforeStep = () => h.env.emit('agent/pre-step', {
+    agent: h.agent, messages: [], signal: new AbortController().signal,
+  }, async () => ({ kind: 'enter', messages: [], startsRequestSeries: true }))
+  return h
+}
+
+const passVerdict = { decision: 'pass', open: [], reason: 'All requested information is in the answer' }
+
+test('host blocks fabricated completion, observes actual exit status, and completes without finish tool or reviewer', async t => {
+  const h = reviewHarness(t, '验收命令：npm test', [passVerdict])
+  const id = h.session.id
+  h.observe('bash', { command: 'npm test' }, { exitCode: 1 })
+  assert.throws(() => h.runtime.finish(id, 'complete', 'tests passed'), /Missing verified evidence/)
+  await h.stopStep(1, 'Tests passed')
+  assert.match(h.steering[0].content[0].text, /npm test.*failed/)
+  assert.equal(h.requests.length, 0)
+  h.observe('bash', { command: 'npm test' }, { exitCode: 0 }, { agent: { ...h.agent } })
+  assert.equal(h.runtime.status(id).work.passed, 0)
+  h.observe('bash', { command: 'npm test' }, { exitCode: 0 })
+  assert.equal(h.runtime.status(id).work.passed, 1)
+  assert.match(h.runtime.clock(id, '#1').history, /npm test.*\nEvent 2 bash ok exit 0/)
+  await h.stopStep(2, 'Tests passed')
+  assert.equal(h.endTurn().phase, 'complete')
+  assert.equal(h.requests.length, 0)
+  assert.equal(h.goals.createCalls.length, 0)
+})
+
+test('plain model answers get a bounded review without tools, rejection reopens work, acceptance completes in one turn', async t => {
+  const h = reviewHarness(t, 'Summarize the change.\nExplain the cause.', [
+    { decision: 'revise', open: [2], reason: 'Explain the cause' }, passVerdict,
+  ])
+  await h.stopStep(1, 'I corrected the value.')
+  assert.equal(h.steering.length, 1)
+  assert.match(h.steering[0].content[0].text, /Explain the cause/)
+  const req = h.requests[0]
+  assert.equal(req.model, 'writer')
+  assert.equal(req.provider, 'selected')
+  assert.equal(req.reasoningEffort, 'medium')
+  assert.equal(req.purpose, 'longturn-review')
+  assert.equal(req.tools, undefined)
+  assert.equal(req.messages.length, 1)
+  assert.doesNotMatch(req.system, /longturn_finish/)
+  await h.stopStep(2, 'I fixed the off-by-one error by replacing the inclusive bound.')
+  assert.equal(h.endTurn().phase, 'complete')
+  assert.equal(h.requests.length, 2)
+  assert.equal(h.goals.createCalls.length, 0)
+  const saved = h.runtime.store.readSnapshot(h.session.id)
+  assert.ok(saved.work.items.every(i => i.state === 'reviewed'))
+})
+
+test('a new correction or cancellation invalidates an outstanding review without starting extra work', async t => {
+  for (const action of ['steer', 'commit', 'withdraw', 'pause', 'stop', 'dispose']) {
+    const h = reviewHarness(t, 'Summarize the result', [() => new Promise(() => {})])
+    const id = h.session.id
+    const run = h.runtime.runs.get(id)
+    const task = h.stopStep(1, 'Here is the result')
+    assert.equal(h.requests.length, 1)
+    const signal = h.requests[0].signal
+    if (action === 'steer' || action === 'commit') {
+      const update = userMessage('change', { content: [{ type: 'text', text: '运行测试' }] })
+      addCandidate(h, update)
+      if (action === 'steer') await task
+      commitUserEvent(h, update)
+      assert.match(h.runtime.timeContext(id), /运行测试/)
+      assert.equal(h.runtime.status(id).work.required, 1)
+    }
+    if (action === 'withdraw') h.runtime.command(invocation(h.agent, 'drop 1'))
+    if (action === 'pause') h.runtime.pause(id)
+    if (action === 'stop') h.runtime.command(invocation(h.agent, 'off'))
+    if (action === 'dispose') h.runtime.dispose()
+    await task
+    assert.equal(run.work.lastReview, undefined)
+    assert.equal(signal.aborted, true)
+    assert.equal(h.steering.length, 0)
+    assert.equal(run.finishIntent, null)
+    assert.equal(h.goals.createCalls.length, 0)
+  }
+})
+
+test('invalid reviews, including a timeout, cannot promote a model claim. Resume renews a bounded allowance', async t => {
+  const h = reviewHarness(t, 'Summarize the result', ['not JSON', () => new Promise(() => {})],
+    { config: { reviewLimit: 2 } })
+  h.runtime.finish(h.agent.id, 'complete', 'first claim')
+  await h.stopStep(1, 'Candidate A')
+  assert.equal(h.runtime.runs.get(h.session.id).finishIntent, null)
+  const pending = h.stopStep(2, 'Candidate B')
+  h.clock.fireTimer(h.clock.activeTimers().find(timer => timer.delay === 30_000))
+  await pending
+  assert.equal(h.requests[1].signal.aborted, true)
+  assert.equal(h.runtime.status(h.session.id).pauseReason, 'needs-review')
+  assert.equal(h.runtime.status(h.session.id).work.reviews, 2)
+  assert.equal(h.goals.createCalls.length, 0)
+  await h.runtime.resume(h.session.id)
+  assert.equal(h.runtime.status(h.session.id).work.reviews, 0)
+})
+
+test('repeated ineffective tools get an alternative strategy before pausing, never a silent model switch', async t => {
+  const h = reviewHarness(t, 'run tests', [{ decision: 'revise', open: [1], reason: 'Check the fixture first.' }])
+  for (let i = 1; i <= 5; i++) {
+    h.observe('pwsh', { command: 'npm test' }, { exitCode: 1 })
+    const next = await h.beforeStep()
+    assert.equal(next.startsRequestSeries, true)
+    if (i === 3) assert.match(h.runtime.timeContext(h.session.id), /Check the fixture first/)
+  }
+  assert.equal(h.requests.length, 1)
+  assert.equal(h.runtime.status(h.session.id).pauseReason, 'no-progress')
+  assert.equal(h.goals.createCalls.length, 0)
+  assert.equal(h.runtime.store.readSnapshot(h.session.id).work.idle, 5)
+})
+
+test('work record survives restart with missing checks, and only the user can waive an obsolete check', async t => {
+  const first = reviewHarness(t, 'Run tests', [])
+  const id = first.session.id
+  first.observe('bash', { command: 'pytest -q' }, { exitCode: 1 })
+  first.runtime.dispose()
+  const h = runtimeHarness(t, { store: first.runtime.store, agentAbsent: true, config: { autoResumeAfterRestart: false } })
+  await h.runtime.restoreSuspended(makeRestoreController(h))
+  assert.equal(h.runtime.status(id).work.state, 'failed')
+  assert.match(h.runtime.command(invocation(h.agent, 'status')).text, /#1 \[failed\]/)
+  assert.equal(h.runtime.command(invocation(h.agent, 'drop 1')).kind, 'success')
+  assert.equal(h.runtime.status(id).work.required, 0)
+  await h.runtime.resume(id)
+  assert.match(h.runtime.timeContext(id), /Withdrawn checks/)
+  assert.equal(h.runtime.store.readSnapshot(id).work.items[0].state, 'waived')
 })

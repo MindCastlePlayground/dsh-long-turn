@@ -2,10 +2,11 @@ import path from 'node:path'
 import { MAX_CHECKPOINT_LENGTH, MAX_WAIT_SECONDS } from './runtime.js'
 
 export const PERSISTENT_TOOL_NAMES = [
-  'persistent_clock',
-  'persistent_checkpoint',
-  'persistent_wait',
-  'persistent_watch_file',
+  'longturn_clock',
+  'longturn_checkpoint',
+  'longturn_wait',
+  'longturn_watch_file',
+  'longturn_finish',
 ]
 
 const renderJsonText = (_args, value) => [
@@ -32,7 +33,7 @@ function requireActiveSession(runtime, exec, toolName) {
     throw new Error(`${toolName} requires the live agent session`)
   }
   if (!runtime.isActive(agent.id)) {
-    throw new Error(`${toolName} requires Persistent mode to be active for this session`)
+    throw new Error(`${toolName} requires LongTurn to be active for this session`)
   }
   return agent.id
 }
@@ -53,10 +54,43 @@ const RESTING_SCHEMA = {
   ],
 }
 
+const MONITOR_FIELDS = {
+  stopWhen: { type: 'string', description: 'Observable condition for ending monitoring. Keep this unchanged between checks unless the user redirects you.' },
+  lastStatus: { type: 'string', description: 'Last verified observation, including what to check next.' },
+  resultReady: { type: 'boolean', description: 'True only after the usable result was shared with the user. Omit on later checks.' },
+}
+
+function monitorOptions(args) {
+  const result = {}
+  for (const key of ['stopWhen', 'lastStatus']) {
+    const value = args[key]
+    if (value === undefined) continue
+    if (typeof value !== 'string' || !value.trim() || value.length > 1000) {
+      throw new TypeError(key + ' must be a non-empty string of up to 1000 characters')
+    }
+    result[key] = value.trim()
+  }
+  if (args.resultReady !== undefined) {
+    if (typeof args.resultReady !== 'boolean') throw new TypeError('resultReady must be a boolean')
+    result.resultReady = args.resultReady
+  }
+  return result
+}
+
 const CLOCK_OUTPUT_SCHEMA = {
   type: 'object',
   additionalProperties: false,
   properties: {
+    rolling: { type: 'boolean' },
+    history: { type: 'string' },
+    monitor: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        ...MONITOR_FIELDS, reason: { type: 'string' }, nextCheckAt: { type: 'number' },
+        lastWake: { type: 'string' }, file: { type: 'string' },
+      },
+      required: ['reason'],
+    },
     now: { type: 'number' },
     phase: { type: 'string' },
     remainingMs: { type: 'number' },
@@ -144,12 +178,15 @@ const WATCH_FILE_OUTPUT_SCHEMA = {
 
 export function createPersistentClockTool(runtime) {
   return {
-    name: 'persistent_clock',
+    name: 'longturn_clock',
     host: 'independent',
-    description: 'Inspect Persistent Mode state: current phase, remaining budget, deadline, rounds left, Resting state, checkpoint timestamp, wrap-up mode, and the STATE.md path. Requires a live active Persistent Mode session.',
+    description: 'Inspect LongTurn state: current phase, remaining budget, deadline, rounds left, Resting state, checkpoint timestamp, wrap-up mode, and the STATE.md path. Requires a live active LongTurn session.',
     parameters: {
       type: 'object',
-      properties: {},
+      properties: {
+        query: { type: 'string',
+          description: 'Optional search (up to 160 characters) by requirement ID (#2), keyword, file or tool name. Returns saved summaries without raw tool output.' },
+      },
       additionalProperties: false,
     },
     output: {
@@ -157,18 +194,21 @@ export function createPersistentClockTool(runtime) {
       render: renderJsonText,
     },
     async execute(args, exec) {
-      const sessionId = requireActiveSession(runtime, exec, 'persistent_clock')
-      assertObjectArgs(args, 'persistent_clock', new Set())
-      return runtime.clock(sessionId)
+      const sessionId = requireActiveSession(runtime, exec, 'longturn_clock')
+      assertObjectArgs(args, 'longturn_clock', new Set(['query']))
+      if (args.query !== undefined && (typeof args.query !== 'string' || !args.query.trim() || args.query.length > 160)) {
+        throw new TypeError('query must be a non-empty string of up to 160 characters')
+      }
+      return runtime.clock(sessionId, args.query?.trim())
     },
   }
 }
 
 export function createPersistentCheckpointTool(runtime) {
   return {
-    name: 'persistent_checkpoint',
+    name: 'longturn_checkpoint',
     host: 'independent',
-    description: 'Save a durable Persistent Mode progress checkpoint to STATE.md for later rounds. The summary is trimmed and must be non-empty and at most 16000 characters. Requires a live active Persistent Mode session.',
+    description: 'Save a durable LongTurn progress checkpoint to STATE.md for later rounds. The summary is trimmed and must be non-empty and at most 16000 characters. Requires a live active LongTurn session.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -185,18 +225,18 @@ export function createPersistentCheckpointTool(runtime) {
       render: renderJsonText,
     },
     async execute(args, exec) {
-      const sessionId = requireActiveSession(runtime, exec, 'persistent_checkpoint')
-      assertObjectArgs(args, 'persistent_checkpoint', new Set(['summary']))
+      const sessionId = requireActiveSession(runtime, exec, 'longturn_checkpoint')
+      assertObjectArgs(args, 'longturn_checkpoint', new Set(['summary']))
       if (typeof args.summary !== 'string') {
-        throw new TypeError('persistent_checkpoint summary must be a string')
+        throw new TypeError('longturn_checkpoint summary must be a string')
       }
       const summary = args.summary.trim()
       if (summary.length === 0) {
-        throw new RangeError('persistent_checkpoint summary must be non-empty')
+        throw new RangeError('longturn_checkpoint summary must be non-empty')
       }
       if (summary.length > MAX_CHECKPOINT_LENGTH) {
         throw new RangeError(
-          `persistent_checkpoint summary must be at most ${MAX_CHECKPOINT_LENGTH} characters`,
+          `longturn_checkpoint summary must be at most ${MAX_CHECKPOINT_LENGTH} characters`,
         )
       }
       return runtime.checkpoint(sessionId, summary)
@@ -206,20 +246,21 @@ export function createPersistentCheckpointTool(runtime) {
 
 export function createPersistentWaitTool(runtime) {
   return {
-    name: 'persistent_wait',
+    name: 'longturn_wait',
     host: 'independent',
-    description: 'Enter Resting in Persistent Mode without generating model calls. Waits for a timer, the remaining budget deadline, or a new real user message. seconds must be a whole number from 1 to 86400 and is clamped to the run deadline. Requires a live active Persistent Mode session.',
+    description: 'Enter Resting in LongTurn without generating model calls. Waits for a timer, the remaining budget deadline, or a new real user message. seconds must be a whole number from 1 to 86400 and respects fixed deadlines. Requires a live active LongTurn session.',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
+        ...MONITOR_FIELDS,
         seconds: {
           type: 'integer',
-          description: 'Whole seconds to rest, from 1 to 86400 inclusive. The wait is clamped to the remaining budget deadline.',
+          description: 'Whole seconds to rest, from 1 to 86400 inclusive. The wait is clamped to any fixed deadline.',
         },
         reason: {
           type: 'string',
-          description: 'Short non-empty reason for Resting; shown by persistent_clock while waiting.',
+          description: 'Short non-empty reason for Resting; shown by longturn_clock while waiting.',
         },
       },
       required: ['seconds', 'reason'],
@@ -229,8 +270,8 @@ export function createPersistentWaitTool(runtime) {
       render: renderJsonText,
     },
     async execute(args, exec) {
-      const sessionId = requireActiveSession(runtime, exec, 'persistent_wait')
-      assertObjectArgs(args, 'persistent_wait', new Set(['seconds', 'reason']))
+      const sessionId = requireActiveSession(runtime, exec, 'longturn_wait')
+      assertObjectArgs(args, 'longturn_wait', new Set(['seconds', 'reason', ...Object.keys(MONITOR_FIELDS)]))
       const seconds = args.seconds
       if (
         !Number.isInteger(seconds)
@@ -238,41 +279,42 @@ export function createPersistentWaitTool(runtime) {
         || seconds > MAX_WAIT_SECONDS
       ) {
         throw new RangeError(
-          `persistent_wait seconds must be an integer between 1 and ${MAX_WAIT_SECONDS}`,
+          `longturn_wait seconds must be an integer between 1 and ${MAX_WAIT_SECONDS}`,
         )
       }
       if (typeof args.reason !== 'string') {
-        throw new TypeError('persistent_wait reason must be a string')
+        throw new TypeError('longturn_wait reason must be a string')
       }
       const reason = args.reason.trim()
       if (reason.length === 0) {
-        throw new RangeError('persistent_wait reason must be non-empty')
+        throw new RangeError('longturn_wait reason must be non-empty')
       }
-      return runtime.wait(sessionId, seconds, reason, exec.signal)
+      return runtime.wait(sessionId, seconds, reason, exec.signal, false, monitorOptions(args))
     },
   }
 }
 
 export function createPersistentWatchFileTool(runtime) {
   return {
-    name: 'persistent_watch_file',
+    name: 'longturn_watch_file',
     host: 'independent',
-    description: 'Enter Resting in Persistent Mode while watching one absolute file path for creation or change. Polls at the configured interval, resolves changed:true on appearance or change and changed:false on timeout, and wakes on user messages, pause, stop, expiry, or dispose. path must be absolute and at most 4096 characters; timeoutSeconds is a whole number from 1 to 86400; reason is required. Requires a live active Persistent Mode session.',
+    description: 'Enter Resting in LongTurn while watching one absolute file path for creation or change. Polls at the configured interval, resolves changed:true on appearance or change and changed:false on timeout, and wakes on user messages, pause, stop, expiry, or dispose. path must be absolute and at most 4096 characters; timeoutSeconds is a whole number from 1 to 86400; reason is required. Requires a live active LongTurn session.',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
+        ...MONITOR_FIELDS,
         path: {
           type: 'string',
           description: 'Absolute path of the file to watch, 1 to 4096 characters. A missing file is not an error and is watched until it appears.',
         },
         timeoutSeconds: {
           type: 'integer',
-          description: 'Whole seconds to watch, from 1 to 86400 inclusive. The watch timeout is clamped to the remaining budget deadline.',
+          description: 'Whole seconds to watch, from 1 to 86400 inclusive. The watch timeout is clamped to any fixed deadline.',
         },
         reason: {
           type: 'string',
-          description: 'Short non-empty reason for Resting while watching; shown by persistent_clock.',
+          description: 'Short non-empty reason for Resting while watching; shown by longturn_clock.',
         },
       },
       required: ['path', 'timeoutSeconds', 'reason'],
@@ -282,11 +324,11 @@ export function createPersistentWatchFileTool(runtime) {
       render: renderJsonText,
     },
     async execute(args, exec) {
-      const sessionId = requireActiveSession(runtime, exec, 'persistent_watch_file')
+      const sessionId = requireActiveSession(runtime, exec, 'longturn_watch_file')
       assertObjectArgs(
         args,
-        'persistent_watch_file',
-        new Set(['path', 'timeoutSeconds', 'reason']),
+        'longturn_watch_file',
+        new Set(['path', 'timeoutSeconds', 'reason', ...Object.keys(MONITOR_FIELDS)]),
       )
       if (
         typeof args.path !== 'string'
@@ -294,7 +336,7 @@ export function createPersistentWatchFileTool(runtime) {
         || args.path.length > 4_096
         || !path.isAbsolute(args.path)
       ) {
-        throw new RangeError('persistent_watch_file path must be an absolute path of at most 4096 characters')
+        throw new RangeError('longturn_watch_file path must be an absolute path of at most 4096 characters')
       }
       const timeoutSeconds = args.timeoutSeconds
       if (
@@ -303,17 +345,46 @@ export function createPersistentWatchFileTool(runtime) {
         || timeoutSeconds > MAX_WAIT_SECONDS
       ) {
         throw new RangeError(
-          `persistent_watch_file timeoutSeconds must be an integer between 1 and ${MAX_WAIT_SECONDS}`,
+          `longturn_watch_file timeoutSeconds must be an integer between 1 and ${MAX_WAIT_SECONDS}`,
         )
       }
       if (typeof args.reason !== 'string') {
-        throw new TypeError('persistent_watch_file reason must be a string')
+        throw new TypeError('longturn_watch_file reason must be a string')
       }
       const reason = args.reason.trim()
       if (reason.length === 0) {
-        throw new RangeError('persistent_watch_file reason must be non-empty')
+        throw new RangeError('longturn_watch_file reason must be non-empty')
       }
-      return runtime.watchFile(sessionId, args.path, timeoutSeconds, reason, exec.signal)
+      return runtime.watchFile(sessionId, args.path, timeoutSeconds, reason, exec.signal, monitorOptions(args))
+    },
+  }
+}
+
+export function createPersistentFinishTool(runtime) {
+  return {
+    name: 'longturn_finish',
+    host: 'independent',
+    description: 'Finish this LongTurn task after verification, or report an external blocker. Call alone, then send the user the final result. No Goal id is needed.',
+    parameters: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        outcome: { type: 'string', enum: ['complete', 'blocked'] },
+        summary: { type: 'string', description: 'Verification evidence or the missing input. At most 16000 characters.' },
+      },
+      required: ['outcome', 'summary'],
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: { outcome: { type: 'string' }, next: { type: 'string' } },
+        required: ['outcome', 'next'],
+      },
+      render: renderJsonText,
+    },
+    async execute(args, exec) {
+      const id = requireActiveSession(runtime, exec, 'longturn_finish')
+      assertObjectArgs(args, 'longturn_finish', new Set(['outcome', 'summary']))
+      return runtime.finish(id, args.outcome, args.summary)
     },
   }
 }
@@ -324,6 +395,7 @@ export function createPersistentToolDefinitions(runtime) {
     createPersistentCheckpointTool(runtime),
     createPersistentWaitTool(runtime),
     createPersistentWatchFileTool(runtime),
+    createPersistentFinishTool(runtime),
   ]
 }
 

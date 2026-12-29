@@ -4,9 +4,9 @@ import { buildPersistentPrompt } from '../src/host/prompt.js'
 
 const activeInput = Object.freeze({ budgetLabel: '24h 00m', roundsLeft: 64 })
 
-test('identifies Persistent Mode and requires autonomous continuation from durable state', () => {
+test('identifies LongTurn and requires autonomous continuation from durable state', () => {
   const text = buildPersistentPrompt(activeInput)
-  assert.match(text, /Persistent Mode/)
+  assert.match(text, /LongTurn/)
   assert.match(text, /autonomous/i)
   assert.match(text, /not a one-shot responder/i)
   assert.match(text, /every round/i)
@@ -14,6 +14,8 @@ test('identifies Persistent Mode and requires autonomous continuation from durab
   assert.match(text, /tool results/i)
   assert.match(text, /durable progress notes/i)
   assert.match(text, /Do not redo work that is already complete/i)
+  assert.match(text, /Keep the initial authorization/)
+  assert.match(text, /For diagnosis alone, investigate without changing the environment/)
 })
 
 test('prescribes the iterative verification loop and persistence through failures', () => {
@@ -100,7 +102,9 @@ test('expired prompt requires immediate wrap-up, verification, delivery, and sum
 test('requires verified acceptance criteria before marking the goal complete', () => {
   const text = buildPersistentPrompt(activeInput)
   assert.ok(text.includes('acceptance criteria have passed verification'))
-  assert.ok(text.includes('mark the goal complete'))
+  assert.ok(text.includes('call longturn_finish alone'))
+  assert.ok(text.includes('in the same turn'))
+  assert.ok(text.includes('Goal rounds only for recovery'))
   assert.ok(text.includes('short delivery summary'))
   assert.match(text, /do not invent work or spin just to consume (?:the )?remaining budget or rounds/i)
 })
@@ -117,12 +121,12 @@ test('keeps permission and approval rules intact and never treats pending as app
   }
 })
 
-test('documents persistent_clock, persistent_checkpoint, and persistent_wait Resting behavior', () => {
+test('documents longturn_clock, longturn_checkpoint, and longturn_wait Resting behavior', () => {
   const text = buildPersistentPrompt({ budgetLabel: '1h 00m', roundsLeft: 12 })
   for (const needle of [
-    'persistent_clock',
-    'persistent_checkpoint',
-    'persistent_wait',
+    'longturn_clock',
+    'longturn_checkpoint',
+    'longturn_wait',
     'Resting',
     'STATE.md',
     'summary',
@@ -164,7 +168,7 @@ test('injects the saved progress checkpoint only when checkpoint text is present
   })
   assert.ok(withCheckpoint.includes('## Saved progress checkpoint'))
   assert.ok(withCheckpoint.includes('Tests pass. Next: run the real host smoke test.'))
-  assert.ok(withCheckpoint.includes('persistent_clock'))
+  assert.ok(withCheckpoint.includes('longturn_clock'))
 })
 
 test('wrap-up mode replaces normal planning with graceful verification and summary guidance', () => {
@@ -198,10 +202,10 @@ test('wrap-up mode replaces normal planning with graceful verification and summa
   assert.ok(expired.includes('Do not start new work or open new fronts.'))
 })
 
-test('documents persistent_watch_file and clock wrap-up/paused fields', () => {
+test('documents longturn_watch_file and clock wrap-up/paused fields', () => {
   const text = buildPersistentPrompt({ budgetLabel: '1h 00m', roundsLeft: 9 })
   for (const needle of [
-    'persistent_watch_file',
+    'longturn_watch_file',
     'absolute',
     'timeoutSeconds',
     'timeoutSeconds` from 1 to 86400',

@@ -1,7 +1,7 @@
 {
-  "name": "dsh-persistent-mode",
-  "version": "0.12.0-hub.1",
-  "description": "Time-limited, resumable goals for DSH Desktop and Web with checkpoints and interruptible waits.",
+  "name": "dsh-longturn",
+  "version": "0.15.0-hub.2",
+  "description": "LongTurn keeps DSH tasks in one turn with live steering, tool verification, independent reviews and resumable monitoring.",
   "license": "MIT",
   "author": "DSH Persistent Mode Contributors",
   "repository": {

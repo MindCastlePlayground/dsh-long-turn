@@ -5,7 +5,7 @@ import { createPersistentToolDefinitions } from './src/host/tools.js'
 import { formatRemaining } from './src/host/core.js'
 import { createControlRoute } from './src/host/control.js'
 
-export const name = 'persistent-mode'
+export const name = 'longturn'
 export const inject = [
   'commands',
   'systemPrompt',
@@ -13,6 +13,7 @@ export const inject = [
   'agents',
   'sessionProjections',
   'tools',
+  'llm',
 ]
 
 function warn(ctx, message, error) {
@@ -35,11 +36,11 @@ function restoreWith(ctx, runtime, controller) {
     const pending = runtime.restoreSuspended(controller)
     if (pending && typeof pending.catch === 'function') {
       pending.catch((error) => {
-        warn(ctx, '[dsh-persistent-mode] Failed to restore suspended runs', error)
+        warn(ctx, '[dsh-longturn] Failed to restore suspended runs', error)
       })
     }
   } catch (error) {
-    warn(ctx, '[dsh-persistent-mode] Failed to start restoring suspended runs', error)
+    warn(ctx, '[dsh-longturn] Failed to start restoring suspended runs', error)
   }
 }
 
@@ -49,7 +50,7 @@ function startAutoRestore(ctx, runtime) {
     if (typeof ctx?.get === 'function') controller = ctx.get('sessionController')
     if (!controller) controller = ctx?.sessionController
   } catch (error) {
-    warn(ctx, '[dsh-persistent-mode] Failed to look up sessionController for restore', error)
+    warn(ctx, '[dsh-longturn] Failed to look up sessionController for restore', error)
   }
   if (controller && typeof controller.resolveAgent === 'function') {
     restoreWith(ctx, runtime, controller)
@@ -65,7 +66,7 @@ function startAutoRestore(ctx, runtime) {
           : scope?.sessionController
         if (!scoped) scoped = scope?.sessionController
       } catch (error) {
-        warn(ctx, '[dsh-persistent-mode] Failed to resolve injected sessionController', error)
+        warn(ctx, '[dsh-longturn] Failed to resolve injected sessionController', error)
         return
       }
       restoreWith(ctx, runtime, scoped)
@@ -73,13 +74,13 @@ function startAutoRestore(ctx, runtime) {
     if (fiber && typeof fiber.then === 'function') {
       Promise.resolve(fiber).catch((error) => {
         if (!runtime.disposed) {
-          warn(ctx, '[dsh-persistent-mode] Failed to inject sessionController for restore', error)
+          warn(ctx, '[dsh-longturn] Failed to inject sessionController for restore', error)
         }
       })
     }
     return fiber ?? null
   } catch (error) {
-    warn(ctx, '[dsh-persistent-mode] Failed to inject sessionController for restore', error)
+    warn(ctx, '[dsh-longturn] Failed to inject sessionController for restore', error)
     return null
   }
 }
@@ -107,11 +108,11 @@ function startControlRoute(ctx, runtime) {
     try {
       const register = () => server.register(createControlRoute(runtime, ctx))
       if (owner && typeof owner.effect === 'function') {
-        return owner.effect(register, 'dsh-persistent-mode: owner-only control route')
+        return owner.effect(register, 'dsh-longturn: owner-only control route')
       }
       return register()
     } catch (error) {
-      warn(ctx, '[dsh-persistent-mode] Failed to register the silent control route', error)
+      warn(ctx, '[dsh-longturn] Failed to register the silent control route', error)
       return undefined
     }
   }
@@ -129,13 +130,13 @@ function startControlRoute(ctx, runtime) {
     if (fiber && typeof fiber.then === 'function') {
       Promise.resolve(fiber).catch((error) => {
         if (!runtime.disposed) {
-          warn(ctx, '[dsh-persistent-mode] Failed to inject webServer for the control route', error)
+          warn(ctx, '[dsh-longturn] Failed to inject webServer for the control route', error)
         }
       })
     }
     return fiber ?? null
   } catch (error) {
-    warn(ctx, '[dsh-persistent-mode] Failed to inject webServer for the control route', error)
+    warn(ctx, '[dsh-longturn] Failed to inject webServer for the control route', error)
     return null
   }
 }
@@ -149,25 +150,25 @@ export function apply(ctx, config = {}) {
     )
     if (registration && typeof registration.catch === 'function') {
       registration.catch((error) => {
-        warn(ctx, '[dsh-persistent-mode] Failed to register persistentMode projection', error)
+        warn(ctx, '[dsh-longturn] Failed to register longTurn projection', error)
       })
     } else if (registration && typeof registration.then === 'function') {
       Promise.resolve(registration).catch((error) => {
-        warn(ctx, '[dsh-persistent-mode] Failed to register persistentMode projection', error)
+        warn(ctx, '[dsh-longturn] Failed to register longTurn projection', error)
       })
     }
   } catch (error) {
-    warn(ctx, '[dsh-persistent-mode] Failed to register persistentMode projection', error)
+    warn(ctx, '[dsh-longturn] Failed to register longTurn projection', error)
   }
 
   ctx.effect(() => ctx.commands.register({
-    name: 'persistent',
-    description: 'Persistent mode: on [duration], off, pause, resume, wake, budget <duration>, cleanup [days], status',
+    name: 'longturn',
+    description: 'LongTurn: on [duration|auto] [text], off, pause, resume, wake, budget <duration|auto>, drop <id>, cleanup [days], status',
     handler: (invocation) => runtime.command(invocation),
   }))
 
   ctx.effect(() => ctx.systemPrompt.section({
-    name: 'persistent:policy',
+    name: 'longturn:policy',
     order: 700,
     interpolate: false,
     text: (assembly) => {
@@ -184,6 +185,14 @@ export function apply(ctx, config = {}) {
     },
   }))
 
+  ctx.effect(() => ctx.systemPrompt.context({
+    name: 'longturn:time',
+    order: 700,
+    required: true,
+    interpolate: false,
+    text: ({ session }) => session ? runtime.timeContext(session.id) : '',
+  }))
+
   for (const tool of createPersistentToolDefinitions(runtime)) {
     ctx.effect(() => ctx.tools.register(tool))
   }
@@ -196,14 +205,14 @@ export function apply(ctx, config = {}) {
       try {
         restoreFiber.dispose()
       } catch (error) {
-        warn(ctx, '[dsh-persistent-mode] Failed to dispose sessionController restore injection', error)
+        warn(ctx, '[dsh-longturn] Failed to dispose sessionController restore injection', error)
       }
     }
     if (controlFiber && typeof controlFiber.dispose === 'function') {
       try {
         controlFiber.dispose()
       } catch (error) {
-        warn(ctx, '[dsh-persistent-mode] Failed to dispose the control route injection', error)
+        warn(ctx, '[dsh-longturn] Failed to dispose the control route injection', error)
       }
     }
   })

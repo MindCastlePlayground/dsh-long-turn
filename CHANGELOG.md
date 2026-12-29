@@ -1,6 +1,28 @@
 # Changelog
 
-All notable changes to DSH Persistent Mode are documented here. This project uses Semantic Versioning.
+## [0.15.0-hub.2]
+
+- Share the active session signal with Stop That Shit. Keep scope reminders separate from human feedback and preserve the user's requested stopping point across recovery and review.
+- Defer checks for actions that the user explicitly reserved for approval.
+
+## [0.15.0-hub.1]
+
+- Track user requirements and observed DSH tool results across compaction and restart. Invalidate stale command checks, retrieve prior evidence with `longturn_clock` and withdraw obsolete checks with `/longturn drop`.
+- Accept verified plain answers, request bounded tool-free reviews for open-ended work, and cancel stale reviews on feedback. Show the check counts and review state in the model menu.
+- Detect repeated calls and failures, suggest a different approach and pause unproductive loops. Preserve intentional monitoring across waits.
+- Add opt-in text tool requests for models without native tool calling. Keep execution and approval in DSH.
+
+## [0.14.0-hub.1]
+
+- Rename the DSH package to `dsh-longturn` and the command to `/longturn`. Use `longturn` for configuration and `longturn_*` for tools. Keep the existing task directory for upgrades.
+- Keep productive work in one turn. Reset the idle counter on tool use and user steering. Pause on three identical idle replies.
+- Restore time, task and feedback after compaction. Add opt-in 24-hour windows that renew every 12 hours, including during waits. Keep explicit durations fixed.
+- Show the last check, delivery status and stop condition. Preserve scheduled checks and file metadata across pause and restart. Resume monitoring before scheduling recovery work.
+
+## [0.13.0-hub.1]
+
+- Keep work and feedback in one DSH turn. Add `persistent_finish` and reserve Goal creation for recovery across turns.
+- Retry transient provider failures at the failed step on DSH 0.3 and 0.4. Show backoff, respect cancellation and pause when retries are exhausted.
 
 ## [0.12.0-hub.1]
 

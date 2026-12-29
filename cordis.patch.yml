@@ -1,7 +1,9 @@
 - insert:
-    - id: persistent-mode
-      name: 'dsh-persistent-mode'
+    - id: longturn
+      name: 'dsh-longturn'
       config:
         defaultBudget: '24h'
         defaultMaxGoalRounds: 64
         autoResumeAfterRestart: false
+        reviewLimit: 3
+        textOnlyModels: []

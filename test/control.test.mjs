@@ -77,8 +77,8 @@ function setup({ status = undefined, result = { kind: 'success', text: 'ok' }, a
 }
 
 test('control route constants and mode projection are stable', () => {
-  assert.equal(CONTROL_ROUTE_PATH, '/persistent-mode/control')
-  assert.equal(CONTROL_CLIENT_ROUTE, 'persistent-mode/control')
+  assert.equal(CONTROL_ROUTE_PATH, '/longturn/control')
+  assert.equal(CONTROL_CLIENT_ROUTE, 'longturn/control')
   assert.equal(MAX_CONTROL_BODY_BYTES, 4096)
   assert.deepEqual(modeFromRuntimeStatus(undefined), {
     active: false, paused: false, deadlineAt: null, startedAt: null, budgetMs: null,
@@ -158,9 +158,9 @@ test('POST control invokes runtime.command silently and returns result plus curr
     result: (invocation) => {
       if (invocation.rawInput === 'on 30m') {
         status = { phase: 'armed', paused: false, deadlineAt: 30_000, startedAt: 0, budgetMs: 30_000 }
-        return { kind: 'success', text: 'Persistent mode is armed.' }
+        return { kind: 'success', text: 'LongTurn is armed.' }
       }
-      if (invocation.rawInput === 'pause') return { kind: 'error', text: 'Persistent mode is not active.' }
+      if (invocation.rawInput === 'pause') return { kind: 'error', text: 'LongTurn is not active.' }
       return { kind: 'success', text: 'done', extra: 'ignored' }
     },
   })
@@ -174,13 +174,13 @@ test('POST control invokes runtime.command silently and returns result plus curr
   assert.equal(h.calls[0].signal instanceof AbortSignal, true)
   assert.deepEqual(on.json, {
     ok: true,
-    result: { kind: 'success', text: 'Persistent mode is armed.' },
+    result: { kind: 'success', text: 'LongTurn is armed.' },
     mode: { active: true, paused: false, deadlineAt: 30_000, startedAt: 0, budgetMs: 30_000 },
   })
 
   const pause = await post({ sessionId: SESSION, action: 'pause' })
   assert.equal(pause.res.status, 200)
-  assert.deepEqual(pause.json.result, { kind: 'error', text: 'Persistent mode is not active.' })
+  assert.deepEqual(pause.json.result, { kind: 'error', text: 'LongTurn is not active.' })
   assert.equal(h.calls[1].rawInput, 'pause')
 
   const budget = await post({ sessionId: SESSION, action: 'budget', budget: '2h' })

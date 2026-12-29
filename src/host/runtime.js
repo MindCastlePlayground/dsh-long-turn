@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import {
   HOUR,
@@ -8,6 +9,10 @@ import {
   remainingMs,
 } from './core.js'
 import { RunStore } from './store.js'
+import { addRequirements, checkSummary, describeWork, newWork, recoverWork, searchWork, waive, workView } from './work.js'
+import { interceptStream } from './text-tools.js'
+import { Supervisor, moreWork, workGuidance } from './supervisor.js'
+import { isTransientFailure, retryDelayMs } from './provider-retry.js'
 
 export const MAX_CHECKPOINT_LENGTH = 16_000
 export const MAX_WAIT_SECONDS = 86_400
@@ -25,11 +30,13 @@ const ACTIVE_PHASES = new Set(['armed', 'running'])
 const TERMINAL_PHASES = new Set(['expired', 'stopped', 'complete'])
 const ATTACHMENT_OBJECTIVE = "Continue the task from the user's attachments."
 const ASSISTANT_CHECKPOINT_LIMIT = 4_000
-const USAGE = 'Usage: /persistent on [duration] | off | pause | resume | wake | budget <duration> | cleanup [days] | status'
-const ALREADY_OFF = 'Persistent mode is already off.'
-const STOPPED_TEXT = 'Persistent mode stopped.'
-const DISPOSED_TEXT = 'Persistent mode runtime is disposed'
-export const DEFAULT_SUBAGENT_RECOVERY_MESSAGE = '[Persistent Mode recovery] The host restarted while you were working and your previous turn was interrupted. Resume your assigned task from the saved conversation and current workspace. Re-check uncertain side effects before retrying; do not redo completed work. Report your result as usual.'
+const MAX_IDLE_STEPS = 4
+const MAX_PROVIDER_RETRIES = 8
+const USAGE = 'Usage: /longturn on [duration|auto] [text] | off | pause | resume | wake | budget <duration|auto> | drop <id> | cleanup [days] | status'
+const ALREADY_OFF = 'LongTurn is already off.'
+const STOPPED_TEXT = 'LongTurn stopped.'
+const DISPOSED_TEXT = 'LongTurn runtime is disposed'
+export const DEFAULT_SUBAGENT_RECOVERY_MESSAGE = '[LongTurn recovery] The host restarted while you were working and your previous turn was interrupted. Resume your assigned task from the saved conversation and current workspace. Re-check uncertain side effects before retrying; do not redo completed work. Report your result as usual.'
 
 function isActivePhase(phase) {
   return ACTIVE_PHASES.has(phase)
@@ -99,6 +106,7 @@ export class PersistentRuntime {
       && this.config.subagentRecoveryMessage.trim().length > 0
       ? this.config.subagentRecoveryMessage
       : DEFAULT_SUBAGENT_RECOVERY_MESSAGE
+    this.supervisor = new Supervisor(this)
     this._attach()
   }
 
@@ -107,9 +115,9 @@ export class PersistentRuntime {
       const logger = this.ctx?.logger
       if (!logger || typeof logger.warn !== 'function') return
       if (error === undefined) {
-        logger.warn(`[dsh-persistent-mode] ${message}`)
+        logger.warn(`[dsh-longturn] ${message}`)
       } else {
-        logger.warn(`[dsh-persistent-mode] ${message}: ${errorMessage(error)}`, error)
+        logger.warn(`[dsh-longturn] ${message}: ${errorMessage(error)}`, error)
       }
     } catch {
       // Logging must never break command, timer, or event handling.
@@ -166,7 +174,7 @@ export class PersistentRuntime {
     const bind = (event, handler) => {
       const wrapped = (...args) => {
         try {
-          handler(...args)
+          return handler(...args)
         } catch (error) {
           this._warn(`Unhandled error while handling ${event}`, error)
         }
@@ -181,6 +189,8 @@ export class PersistentRuntime {
       if (typeof disposer === 'function') this.disposers.push(disposer)
     }
 
+    // A synchronous, session-local signal. No task text or saved progress is shared.
+    bind('longturn/active', sessionId => this.isActive(sessionId))
     bind('agent/inbox/inserted', (payload, maybeMessage) => {
       if (maybeMessage !== undefined) {
         this.onInboxInserted(payload, maybeMessage)
@@ -205,6 +215,19 @@ export class PersistentRuntime {
     bind('session/event', (session, event) => {
       this.onSessionEvent(session, event)
     })
+    bind('tools/result', (exec, result) => this.supervisor.observe(exec, result))
+    bind('agent/turn-stopping', (payload) => this.onTurnStopping(payload))
+    const offStep = on.call(this.ctx, 'agent/pre-step', (payload, next) =>
+      this.supervisor.beforeStep(payload, next))
+    if (typeof offStep === 'function') this.disposers.push(offStep)
+    const offStream = on.call(this.ctx, 'llm/stream', (request, next) => interceptStream(this, request, next))
+    if (typeof offStream === 'function') this.disposers.push(offStream)
+    // DSH 0.3 and 0.4 use different names and payloads for this waterfall.
+    // It must return the decision, unlike the fire-and-forget listeners above.
+    for (const event of ['agent/request-error', 'agent/request-finish']) {
+      const off = on.call(this.ctx, event, (payload, next) => this.onRequestFinish(payload, next))
+      if (typeof off === 'function') this.disposers.push(off)
+    }
     bind('goal/changed', (payload, maybeChange) => {
       if (maybeChange !== undefined) {
         this.onGoalChanged(payload, maybeChange)
@@ -230,7 +253,7 @@ export class PersistentRuntime {
     try {
       this.deps.clearTimeout(timer)
     } catch (error) {
-      this._warn('Failed to clear the Persistent mode expiry timer', error)
+      this._warn('Failed to clear the LongTurn expiry timer', error)
     }
   }
 
@@ -241,7 +264,7 @@ export class PersistentRuntime {
     try {
       this.deps.clearTimeout(timer)
     } catch (error) {
-      this._warn('Failed to clear the Persistent mode wrap-up timer', error)
+      this._warn('Failed to clear the LongTurn wrap-up timer', error)
     }
   }
 
@@ -283,12 +306,12 @@ export class PersistentRuntime {
             this._scheduleWrapUp(run)
           }
         } catch (error) {
-          this._warn('Persistent mode wrap-up timer failed', error)
+          this._warn('LongTurn wrap-up timer failed', error)
         }
       }, wait)
     } catch (error) {
       if (throwOnError) throw error
-      this._warn('Failed to schedule Persistent mode wrap-up timer', error)
+      this._warn('Failed to schedule LongTurn wrap-up timer', error)
       return
     }
     if (
@@ -303,19 +326,22 @@ export class PersistentRuntime {
       try {
         this.deps.clearTimeout(handle)
       } catch (error) {
-        this._warn('Failed to discard a stale Persistent mode wrap-up timer', error)
+        this._warn('Failed to discard a stale LongTurn wrap-up timer', error)
       }
     }
   }
 
-  _scheduleExpiry(run, delay) {
+  _scheduleExpiry(run, delay, { renew = true } = {}) {
     if (this.disposed || !isActivePhase(run.phase) || run.paused) return
     if (this.runs.get(run.sessionId) !== run) return
     this._clearTimer(run)
 
     const left = run.deadlineAt - this.deps.now()
     const requested = delay === undefined ? left : Math.min(delay, left)
-    const wait = Math.max(0, Math.min(requested, MAX_TIMEOUT_DELAY))
+    // A sleeping task has no step/start events. Renew its window without
+    // waking the model, but never resurrect a run past its last deadline.
+    const refresh = renew && run.rolling && run.phase === 'running'
+    const wait = Math.max(0, Math.min(requested, MAX_TIMEOUT_DELAY, refresh ? left - DAY / 2 : left))
 
     const handle = this.deps.setTimeout(() => {
       try {
@@ -324,11 +350,13 @@ export class PersistentRuntime {
         const remaining = run.deadlineAt - this.deps.now()
         if (remaining <= 0) {
           this.expire(run.sessionId)
+        } else if (refresh && remaining <= DAY / 2) {
+          this._refreshWindow(run)
         } else {
           this._scheduleExpiry(run, remaining)
         }
       } catch (error) {
-        this._warn('Persistent mode expiry timer failed', error)
+        this._warn('LongTurn expiry timer failed', error)
       }
     }, wait)
 
@@ -344,7 +372,7 @@ export class PersistentRuntime {
       try {
         this.deps.clearTimeout(handle)
       } catch (error) {
-        this._warn('Failed to discard a stale Persistent mode expiry timer', error)
+        this._warn('Failed to discard a stale LongTurn expiry timer', error)
       }
     }
   }
@@ -365,12 +393,12 @@ export class PersistentRuntime {
           this.expire(run.sessionId)
         }
       } catch (error) {
-        this._warn('Persistent mode expiry retry failed', error)
+        this._warn('LongTurn expiry retry failed', error)
         if (this.runs.get(run.sessionId) === run && isActivePhase(run.phase) && !run.paused) {
           try {
             this._scheduleExpiryRetry(run)
           } catch (retryError) {
-            this._warn('Failed to reschedule Persistent mode expiry retry', retryError)
+            this._warn('Failed to reschedule LongTurn expiry retry', retryError)
           }
         }
       }
@@ -388,19 +416,22 @@ export class PersistentRuntime {
       try {
         this.deps.clearTimeout(handle)
       } catch (error) {
-        this._warn('Failed to discard a stale Persistent mode expiry retry timer', error)
+        this._warn('Failed to discard a stale LongTurn expiry retry timer', error)
       }
     }
   }
 
   _statusText(sessionId) {
     const run = this.runs.get(sessionId)
-    if (!run) return 'Persistent mode is off.'
+    if (!run) return 'LongTurn is off.'
     if (isActivePhase(run.phase) && !run.paused) this._refreshFromGoal(run)
     if (run.paused) {
       return [
-        'Persistent mode is paused.',
-        ...(run.pauseReason === 'repeated-reply' ? ['Three automatic rounds repeated a reply without using tools.'] : []),
+        'LongTurn is paused.',
+        ...(run.pauseReason === 'no-progress' ? ['No progress after repeated tool attempts.'] : []),
+        ...(run.pauseReason === 'needs-review' ? ['Independent checks could not confirm delivery.'] : []),
+        ...(run.pauseReason === 'repeated-reply' ? ['Three identical replies without tool use.'] : []),
+        ...(run.pauseReason === 'provider-unavailable' ? ['Provider unavailable or time too short to retry. Progress saved.'] : []),
         `Remaining: ${formatRemaining(run.pausedRemainingMs ?? 0)}.`,
         `Budget: ${formatRemaining(run.budgetMs)}.`,
         `Goal: ${run.goalId ?? 'none'}.`,
@@ -408,7 +439,7 @@ export class PersistentRuntime {
       ].join(' ')
     }
     if (!isActivePhase(run.phase)) {
-      let text = `Persistent mode is ${run.phase}.`
+      let text = `LongTurn is ${run.phase}.`
       if (run.goalId) text += ` Goal: ${run.goalId}.`
       text += ` Rounds left: ${this.roundsLeft(sessionId)}.`
       return text
@@ -416,9 +447,14 @@ export class PersistentRuntime {
     const left = remainingMs(run, this.deps.now())
     const deadline = new Date(run.deadlineAt).toISOString()
     return [
-      `Persistent mode is ${run.phase}.`,
+      `LongTurn is ${run.phase}.`,
       `Remaining: ${formatRemaining(left)}.`,
       `Deadline: ${deadline}.`,
+      ...(run.textTools || run.usingText ? ['Text tools enabled.'] : []),
+      ...(run.rolling ? ['Auto-renew: 24h window, refresh after 12h of work.'] : []),
+      ...(run.monitor?.resultReady ? ['Result delivered.'] : []),
+      ...(run.monitor?.lastStatus ? ['Last check: ' + run.monitor.lastStatus] : []),
+      ...(run.monitor?.stopWhen ? ['Monitor until: ' + run.monitor.stopWhen] : []),
       ...(run.resting ? [`Resting until ${new Date(run.resting.until).toISOString()}: ${run.resting.reason}`] : []),
       `Budget: ${formatRemaining(run.budgetMs)}.`,
       `Goal: ${run.goalId ?? 'none'}.`,
@@ -430,7 +466,7 @@ export class PersistentRuntime {
     try {
       if (this.disposed) return { kind: 'error', text: DISPOSED_TEXT }
       if (!invocation || !invocation.agent || typeof invocation.agent.id !== 'string') {
-        return { kind: 'error', text: 'Invalid persistent command invocation.' }
+        return { kind: 'error', text: 'Invalid LongTurn command invocation.' }
       }
       const agent = invocation.agent
       const sessionId = agent.id
@@ -439,7 +475,21 @@ export class PersistentRuntime {
         : ''
 
       if (rawInput === '' || rawInput === 'status') {
-        return { kind: 'success', text: this._statusText(sessionId) }
+        const current = this.runs.get(sessionId)
+        const detail = current?.work ? describeWork(current.work) : ''
+        return { kind: 'success', text: this._statusText(sessionId) + (detail ? '\n' + detail : '') }
+      }
+
+      const drop = /^drop\s+#?(\d+)$/.exec(rawInput)
+      if (drop) {
+        const run = this.runs.get(sessionId)
+        if (run?.agent !== agent || run.phase !== 'running' || !waive(run.work, Number(drop[1]))) {
+          return { kind: 'error', text: 'Unknown active requirement. See /longturn status.' }
+        }
+        this.supervisor.cancel(run)
+        run.finishIntent = null
+        this._writeSnapshot(run)
+        return { kind: 'success', text: 'Removed requirement #' + drop[1] + '.' }
       }
 
       if (rawInput === 'off') {
@@ -448,7 +498,7 @@ export class PersistentRuntime {
           return { kind: 'success', text: ALREADY_OFF }
         }
         if (!isActivePhase(run.phase)) {
-          return { kind: 'success', text: `Persistent mode is ${run.phase}.` }
+          return { kind: 'success', text: `LongTurn is ${run.phase}.` }
         }
         const stopped = this.stopRun(sessionId, 'stopped', { syncLog: false })
         if (!stopped) {
@@ -456,8 +506,8 @@ export class PersistentRuntime {
           return {
             kind: 'error',
             text: reason
-              ? `Failed to stop Persistent mode: ${reason}`
-              : 'Failed to stop Persistent mode.',
+              ? `Failed to stop LongTurn: ${reason}`
+              : 'Failed to stop LongTurn.',
           }
         }
         return { kind: 'success', text: STOPPED_TEXT }
@@ -465,11 +515,11 @@ export class PersistentRuntime {
 
       if (rawInput === 'wake') {
         const run = this.runs.get(sessionId)
-        if (!run?.resting || run.agent !== agent || !this.isActive(sessionId)) {
+        if (!run?.resting || run.retrying || run.agent !== agent || !this.isActive(sessionId)) {
           return { kind: 'error', text: 'No active wait in this session.' }
         }
         this._wakeWaiters(run, 'wake')
-        return { kind: 'success', text: 'Persistent wait interrupted.' }
+        return { kind: 'success', text: 'LongTurn wait interrupted.' }
       }
 
       if (rawInput === 'pause') return this.pause(sessionId)
@@ -481,16 +531,16 @@ export class PersistentRuntime {
         if (!run || !isActivePhase(run.phase)) {
           return {
             kind: 'error',
-            text: 'Persistent mode is not active. Turn it on first with /persistent on.',
+            text: 'LongTurn is not active. Turn it on first with /longturn on.',
           }
         }
         let duration
         try {
-          duration = parseDurationMs(budgetMatch[1])
+          duration = budgetMatch[1] === 'auto' ? DAY : parseDurationMs(budgetMatch[1])
         } catch (error) {
           return { kind: 'error', text: errorMessage(error) }
         }
-        return this.updateBudget(sessionId, duration)
+        return this.updateBudget(sessionId, duration, budgetMatch[1] === 'auto')
       }
 
       if (rawInput === 'cleanup' || rawInput.startsWith('cleanup ')) {
@@ -506,14 +556,15 @@ export class PersistentRuntime {
         return this.cleanupRuns(days)
       }
 
-      const onMatch = /^on(?:\s+(\S+))?$/.exec(rawInput)
+      const textTools = /^on(?:\s+\S+)?\s+text$/.test(rawInput)
+      const onMatch = /^on(?:\s+(\S+))?$/.exec(textTools ? rawInput.replace(/\s+text$/, '') : rawInput)
       if (!onMatch) return { kind: 'error', text: USAGE }
 
       const existingRun = this.runs.get(sessionId)
       if (existingRun && isActivePhase(existingRun.phase)) {
         return {
           kind: 'error',
-          text: 'Persistent mode is already active. Turn it off first with /persistent off.',
+          text: 'LongTurn is already active. Turn it off first with /longturn off.',
         }
       }
 
@@ -522,7 +573,7 @@ export class PersistentRuntime {
         budgetMs = this.defaultBudgetMs
       } else {
         try {
-          budgetMs = parseDurationMs(onMatch[1])
+          budgetMs = onMatch[1] === 'auto' ? DAY : parseDurationMs(onMatch[1])
         } catch (error) {
           return { kind: 'error', text: errorMessage(error) }
         }
@@ -531,7 +582,7 @@ export class PersistentRuntime {
       if (this.ctx?.agents?.get?.(sessionId) !== agent) {
         return {
           kind: 'error',
-          text: 'The session is no longer live; Persistent mode cannot be armed.',
+          text: 'The session is no longer live; LongTurn cannot be armed.',
         }
       }
 
@@ -543,7 +594,7 @@ export class PersistentRuntime {
         if (!replaceableOwnedGoal) {
           return {
             kind: 'error',
-            text: 'An unfinished goal already exists for this session. Complete or clear it before enabling Persistent mode.',
+            text: 'An unfinished goal already exists for this session. Complete or clear it before enabling LongTurn.',
           }
         }
         try {
@@ -554,7 +605,7 @@ export class PersistentRuntime {
         } catch (error) {
           return {
             kind: 'error',
-            text: `Failed to clear the previous Persistent mode goal: ${errorMessage(error)}`,
+            text: `Failed to clear the previous LongTurn goal: ${errorMessage(error)}`,
           }
         }
       }
@@ -563,6 +614,9 @@ export class PersistentRuntime {
       const run = {
         sessionId,
         phase: 'armed',
+        rolling: onMatch[1] === 'auto',
+        textTools,
+        silentControl: invocation.silentControl === true,
         budgetMs,
         startedAt: now,
         deadlineAt: now + budgetMs,
@@ -604,10 +658,10 @@ export class PersistentRuntime {
         run.phase = 'stopped'
         run.lastError = errorMessage(error)
         this.runs.delete(sessionId)
-        this._warn('Failed to schedule Persistent mode expiry', error)
+        this._warn('Failed to schedule LongTurn expiry', error)
         return {
           kind: 'error',
-          text: `Failed to schedule Persistent mode expiry: ${errorMessage(error)}`,
+          text: `Failed to schedule LongTurn expiry: ${errorMessage(error)}`,
         }
       }
       this._scheduleWrapUp(run)
@@ -616,7 +670,7 @@ export class PersistentRuntime {
       return {
         kind: 'success',
         text: [
-          'Persistent mode is armed.',
+          'LongTurn is armed.',
           `Remaining: ${formatRemaining(budgetMs)}.`,
           `Deadline: ${new Date(run.deadlineAt).toISOString()}.`,
           'Goal: none.',
@@ -627,19 +681,29 @@ export class PersistentRuntime {
     }
   }
 
-  updateBudget(sessionId, duration) {
+  // A fixed duration is always a hard cap. Only the explicit auto setting rolls.
+  _refreshWindow(run) {
+    if (!run.rolling || run.paused || run.phase !== 'running' || this.disposed) return
+    const remaining = run.deadlineAt - this.deps.now()
+    if (remaining <= 0 || remaining > DAY / 2) return
+    const result = this.updateBudget(run.sessionId, DAY, true)
+    if (result.kind === 'error') this._warn(result.text)
+  }
+
+  updateBudget(sessionId, duration, rolling = false) {
     const run = this.runs.get(sessionId)
     if (!run || !isActivePhase(run.phase)) {
       return {
         kind: 'error',
-        text: 'Persistent mode is not active. Turn it on first with /persistent on.',
+        text: 'LongTurn is not active. Turn it on first with /longturn on.',
       }
     }
     const successText = () => (
-      `Persistent budget updated. Remaining: ${formatRemaining(duration)}. Deadline: ${new Date(run.deadlineAt).toISOString()}.`
+      `LongTurn budget updated. Remaining: ${formatRemaining(duration)}. Deadline: ${new Date(run.deadlineAt).toISOString()}.`
     )
     if (run.paused) {
       run.budgetMs = duration
+      run.rolling = rolling
       run.pausedRemainingMs = duration
       run.lastError = null
       this._finalizeState(run, 'paused', { previousPhase: run.phase })
@@ -648,6 +712,7 @@ export class PersistentRuntime {
 
     const previous = {
       budgetMs: run.budgetMs,
+      rolling: run.rolling,
       deadlineAt: run.deadlineAt,
       wrapUp: run.wrapUp,
       lastError: run.lastError,
@@ -656,6 +721,7 @@ export class PersistentRuntime {
     this._clearTimer(run)
     this._clearWrapUpTimer(run)
     run.budgetMs = duration
+    run.rolling = rolling
     run.deadlineAt = now + duration
     run.lastError = null
     try {
@@ -665,23 +731,24 @@ export class PersistentRuntime {
       this._clearTimer(run)
       this._clearWrapUpTimer(run)
       run.budgetMs = previous.budgetMs
+      run.rolling = previous.rolling
       run.deadlineAt = previous.deadlineAt
       run.wrapUp = previous.wrapUp
       run.lastError = previous.lastError
       try {
-        this._scheduleExpiry(run, Math.max(0, previous.deadlineAt - now))
+        this._scheduleExpiry(run, Math.max(0, previous.deadlineAt - now), { renew: previous.deadlineAt - now > DAY / 2 })
       } catch (rollbackError) {
-        this._warn('Failed to restore the Persistent mode expiry timer after budget failure', rollbackError)
+        this._warn('Failed to restore the LongTurn expiry timer after budget failure', rollbackError)
       }
       try {
         this._scheduleWrapUp(run)
       } catch (rollbackError) {
-        this._warn('Failed to restore the Persistent mode wrap-up timer after budget failure', rollbackError)
+        this._warn('Failed to restore the LongTurn wrap-up timer after budget failure', rollbackError)
       }
-      this._warn('Failed to schedule Persistent mode timers while updating budget', error)
+      this._warn('Failed to schedule LongTurn timers while updating budget', error)
       return {
         kind: 'error',
-        text: `Failed to update Persistent budget: ${errorMessage(error)}`,
+        text: `Failed to update LongTurn budget: ${errorMessage(error)}`,
       }
     }
     this._finalizeState(run)
@@ -691,10 +758,10 @@ export class PersistentRuntime {
   pause(sessionId, reason = null) {
     const run = this.runs.get(sessionId)
     if (!run || !isActivePhase(run.phase)) {
-      return { kind: 'error', text: 'Persistent mode is not active.' }
+      return { kind: 'error', text: 'LongTurn is not active.' }
     }
     if (run.paused) {
-      return { kind: 'error', text: 'Persistent mode is already paused.' }
+      return { kind: 'error', text: 'LongTurn is already paused.' }
     }
     this._abortSubagentRecovery(sessionId)
     const now = this.deps.now()
@@ -734,14 +801,18 @@ export class PersistentRuntime {
       } catch (error) {
         this._warn('Failed to reschedule timers after pause failure', error)
       }
-      this._warn('Failed to disarm the goal while pausing Persistent mode', disarmError)
+      this._warn('Failed to disarm the goal while pausing LongTurn', disarmError)
       return {
         kind: 'error',
-        text: `Failed to pause Persistent mode: ${errorMessage(disarmError)}`,
+        text: `Failed to pause LongTurn: ${errorMessage(disarmError)}`,
       }
     }
 
+    this.supervisor.cancel(run)
+    run.parkedChecks = this._pendingChecks(run)
+    run.checkToken = null
     run.pauseReason = reason
+    run.finishIntent = null
     run.repeatedReply = null
     this._wakeWaiters(run, 'paused')
     this._finalizeState(run, 'paused', { previousPhase: run.phase })
@@ -750,16 +821,16 @@ export class PersistentRuntime {
         const pending = run.agent.cancel({ kind: 'user' }, { keepInbox: true })
         if (pending && typeof pending.catch === 'function') {
           pending.catch((error) => {
-            this._warn('Failed to cancel the running turn while pausing Persistent mode', error)
+            this._warn('Failed to cancel the running turn while pausing LongTurn', error)
           })
         }
       } catch (error) {
-        this._warn('Failed to cancel the running turn while pausing Persistent mode', error)
+        this._warn('Failed to cancel the running turn while pausing LongTurn', error)
       }
     }
     return {
       kind: 'success',
-      text: `Persistent mode paused. Remaining: ${formatRemaining(pausedRemainingMs)}.`,
+      text: `LongTurn paused. Remaining: ${formatRemaining(pausedRemainingMs)}.`,
     }
   }
 
@@ -790,7 +861,7 @@ export class PersistentRuntime {
       try {
         await this.reconstructSubagents(run, run.agent)
       } catch (error) {
-        this._warn('Subagent reconstruction failed before resuming Persistent mode', error)
+        this._warn('Subagent reconstruction failed before resuming LongTurn', error)
       }
       if (this.disposed) {
         return { kind: 'error', text: DISPOSED_TEXT }
@@ -802,10 +873,10 @@ export class PersistentRuntime {
   _resumeNow(sessionId) {
     const run = this.runs.get(sessionId)
     if (!run || !isActivePhase(run.phase)) {
-      return { kind: 'error', text: 'Persistent mode is not active.' }
+      return { kind: 'error', text: 'LongTurn is not active.' }
     }
     if (!run.paused) {
-      return { kind: 'error', text: 'Persistent mode is not paused.' }
+      return { kind: 'error', text: 'LongTurn is not paused.' }
     }
 
     let goal = null
@@ -824,7 +895,7 @@ export class PersistentRuntime {
       if (live !== agent) {
         return {
           kind: 'error',
-          text: 'The session is no longer live; Persistent mode cannot resume.',
+          text: 'The session is no longer live; LongTurn cannot resume.',
         }
       }
       try {
@@ -838,20 +909,20 @@ export class PersistentRuntime {
       if (!goal || goal.id !== run.goalId) {
         return {
           kind: 'error',
-          text: 'The Persistent mode goal is missing; it cannot resume. Turn Persistent mode off instead.',
+          text: 'The LongTurn goal is missing; it cannot resume. Turn LongTurn off instead.',
         }
       }
       if (goal.phase === 'complete') {
         this._terminateRun(run, 'complete')
         return {
           kind: 'error',
-          text: 'The Persistent mode goal is complete; the run was finalized.',
+          text: 'The LongTurn goal is complete; the run was finalized.',
         }
       }
       if (goal.phase !== 'active') {
         return {
           kind: 'error',
-          text: `The Persistent mode goal is ${goal.phase}; it cannot resume.`,
+          text: `The LongTurn goal is ${goal.phase}; it cannot resume.`,
         }
       }
     }
@@ -882,13 +953,23 @@ export class PersistentRuntime {
       this._scheduleWrapUp(run, { persist: false, throwOnError: true })
     } catch (error) {
       restorePaused()
-      this._warn('Failed to schedule Persistent mode timers while resuming', error)
+      this._warn('Failed to schedule LongTurn timers while resuming', error)
       return {
         kind: 'error',
-        text: `Failed to resume Persistent mode: ${errorMessage(error)}`,
+        text: `Failed to resume LongTurn: ${errorMessage(error)}`,
       }
     }
 
+    if (run.work) {
+      run.work.idle = 0
+      delete run.work.replanned
+      if (run.pauseReason === 'needs-review') run.work.reviews = 0
+    }
+    if (remaining > 0 && this._restoreChecks(run)) {
+      run.pauseReason = null
+      this._finalizeState(run)
+      return { kind: 'success', text: 'LongTurn monitoring resumed.' }
+    }
     let resumedGoal = goal
     if (goal !== null && goal.activation !== 'armed') {
       try {
@@ -907,14 +988,20 @@ export class PersistentRuntime {
         }
       } catch (error) {
         restorePaused()
-        this._warn('Failed to resume the goal for Persistent mode', error)
+        this._warn('Failed to resume the goal for LongTurn', error)
         return {
           kind: 'error',
-          text: `Failed to resume the Persistent mode goal: ${errorMessage(error)}`,
+          text: `Failed to resume the LongTurn goal: ${errorMessage(error)}`,
         }
       }
     }
     run.pauseReason = null
+    if (!goal && run.phase === 'running' && run.objective && remaining > 0) {
+      this._completeGoalCreation(run, run.agent, run.objective)
+      if (!run.goalId) {
+        return { kind: 'error', text: run.lastError || 'Could not recover the interrupted task.' }
+      }
+    }
     if (resumedGoal !== null) {
       run.goalRef = { id: resumedGoal.id, revision: resumedGoal.revision }
       run.agent = agent
@@ -922,7 +1009,7 @@ export class PersistentRuntime {
     this._finalizeState(run)
     return {
       kind: 'success',
-      text: `Persistent mode resumed. Remaining: ${formatRemaining(remaining)}.`,
+      text: `LongTurn resumed. Remaining: ${formatRemaining(remaining)}.`,
     }
   }
 
@@ -1078,7 +1165,7 @@ export class PersistentRuntime {
       } catch (error) {
         if (signal.aborted || this.disposed) return report
         report.errors.push({ id: run.sessionId, message: errorMessage(error) })
-        this._warn('Failed to list descendants for Persistent mode subagent recovery', error)
+        this._warn('Failed to list descendants for LongTurn subagent recovery', error)
         return report
       }
       if (signal.aborted || this.disposed) return report
@@ -1214,7 +1301,7 @@ export class PersistentRuntime {
         } catch (error) {
           if (signal.aborted || this.disposed) break
           report.errors.push({ id, message: errorMessage(error) })
-          this._warn(`Failed to cold-resume subagent ${id} during Persistent mode recovery`, error)
+          this._warn(`Failed to cold-resume subagent ${id} during LongTurn recovery`, error)
         } finally {
           run.recoveryInFlight.delete(id)
         }
@@ -1283,10 +1370,16 @@ export class PersistentRuntime {
     if (isActivePhase(run.phase) && !run.paused) this._refreshFromGoal(run)
     const status = {
       phase: run.phase,
+      ...(run.work ? { work: workView(run.work) } : {}),
+      ...(run.textTools || run.usingText ? { textTools: true } : {}),
+      ...(run.reviewController ? { reviewing: true } : {}),
+      ...(run.rolling ? { rolling: true } : {}),
+      ...(run.monitor ? { monitor: { ...run.monitor } } : {}),
       budgetMs: run.budgetMs,
       startedAt: run.startedAt,
       deadlineAt: run.deadlineAt,
       ...(run.resting ? { resting: { ...run.resting } } : {}),
+      ...(run.retrying ? { retrying: run.retrying } : {}),
       ...(run.paused && run.pauseReason ? { pauseReason: run.pauseReason } : {}),
       remainingMs: run.paused
         ? Math.max(0, run.pausedRemainingMs ?? 0)
@@ -1311,6 +1404,29 @@ export class PersistentRuntime {
     return status
   }
 
+  timeContext(sessionId) {
+    const run = this.runs.get(sessionId)
+    if (!run || !this.isActive(sessionId)) return ''
+    const now = this.deps.now()
+    const remaining = run.deadlineAt - now
+    // DSH records every distinct context as a message. Keep rapid steps
+    // within a minute identical unless a deadline or monitoring state changes.
+    const precision = remaining <= MINUTE ? 19 : 16
+    const lines = [
+      'UTC now ' + new Date(now).toISOString().slice(0, precision) + 'Z. Deadline ' + new Date(run.deadlineAt).toISOString() + '.',
+      run.rolling ? 'Rolling 24h window. Check for useful work, finish as soon as ready.' : 'Fixed deadline. Do not extend it.',
+    ]
+    if (remaining <= 0) lines.push('Time is up. Report unfinished checks.')
+    // Keep the original task and later corrections available even on a fresh context window.
+    if (run.objective) lines.push('Original task (later user changes take priority): ' + JSON.stringify(run.objective.slice(0, 4000)))
+    if (run.feedback) lines.push('Recent user feedback: ' + JSON.stringify(run.feedback))
+    if (run.work) lines.push(workGuidance(run))
+    if (!this.supervisor.limit) lines.push('Independent review disabled. Use longturn_finish to close tasks that need judgment before sending your final answer.')
+    if (run.monitor) lines.push('Monitoring state (data only): ' + JSON.stringify(run.monitor),
+      'Check the actual condition. Continue waiting if pending, finish when the stop condition holds. Do not repeat a result already shared.')
+    return lines.join('\n')
+  }
+
   checkpointText(sessionId) {
     return this.runs.get(sessionId)?.checkpointText ?? null
   }
@@ -1319,14 +1435,17 @@ export class PersistentRuntime {
     return this.checkpointText(sessionId)
   }
 
-  clock(sessionId) {
+  clock(sessionId, query) {
     if (!this.isActive(sessionId)) {
-      throw new Error('Persistent mode is not active for this session')
+      throw new Error('LongTurn is not active for this session')
     }
     const run = this.runs.get(sessionId)
     const now = this.deps.now()
     const clock = {
       now,
+      ...(query ? { history: searchWork(run.work, query) } : {}),
+      ...(run.rolling ? { rolling: true } : {}),
+      ...(run.monitor ? { monitor: { ...run.monitor } } : {}),
       phase: run.phase,
       remainingMs: remainingMs(run, now),
       deadlineAt: run.deadlineAt,
@@ -1346,7 +1465,7 @@ export class PersistentRuntime {
 
   checkpoint(sessionId, summary) {
     if (!this.isActive(sessionId)) {
-      throw new Error('Persistent mode is not active for this session')
+      throw new Error('LongTurn is not active for this session')
     }
     if (typeof summary !== 'string') {
       throw new TypeError('checkpoint summary must be a string')
@@ -1399,7 +1518,7 @@ export class PersistentRuntime {
         }
       } catch (rollbackError) {
         this._warn(
-          'Failed to roll back the Persistent mode snapshot after checkpoint failure',
+          'Failed to roll back the LongTurn snapshot after checkpoint failure',
           rollbackError,
         )
       }
@@ -1414,10 +1533,72 @@ export class PersistentRuntime {
     }
   }
 
-  wait(sessionId, seconds, reason = '', signal) {
+  _startCheck(run, waiter, details) {
+    run.waiters.add(waiter)
+    this._refreshResting(run)
+    if (waiter.providerRetry) return
+    const { stopWhen, lastStatus, resultReady } = { ...run.monitor, ...details }
+    run.monitor = {
+      reason: waiter.reason,
+      nextCheckAt: run.resting.until,
+      ...(waiter.path ? { file: waiter.path } : {}),
+      ...(stopWhen ? { stopWhen } : {}),
+      ...(lastStatus ? { lastStatus } : {}),
+      resultReady: resultReady ?? false,
+    }
+    this._writeSnapshot(run)
+  }
+
+  _pendingChecks(run) {
+    if (run.parkedChecks?.length) return run.parkedChecks
+    return [...run.waiters].filter(waiter => !waiter.providerRetry).map(waiter => ({
+      until: waiter.until, reason: waiter.reason,
+      ...(waiter.kind === 'watch' ? { path: waiter.path, baseline: waiter.baseline } : {}),
+    }))
+  }
+
+  // No model is running after a restart. Re-arm the saved waits before letting
+  // the Goal driver run; a provider retry is never replayed as a scheduled check.
+  _restoreChecks(run) {
+    const checks = run.parkedChecks
+    if (!checks?.length || run.phase !== 'running') return false
+    const token = {}
+    run.checkToken = token
+    const waits = checks.map(check => {
+      const seconds = Math.max(1, Math.ceil((check.until - this.deps.now()) / 1000))
+      return check.path
+        ? this.watchFile(run.sessionId, check.path, seconds, check.reason, undefined, {}, check)
+        : this.wait(run.sessionId, seconds, check.reason, undefined, false, {}, check)
+    })
+    run.parkedChecks = null
+    const current = () => !this.disposed && !run.paused && run.checkToken === token &&
+      run.phase === 'running' && this.runs.get(run.sessionId) === run &&
+      this.ctx.agents.get(run.sessionId) === run.agent && this.deps.now() < run.deadlineAt
+    Promise.all(waits).then(results => {
+      if (!current()) return
+      if (run.goalId) {
+        const goal = this.ctx.goals.get(run.agent)
+        if (!goal || goal.id !== run.goalId || goal.phase !== 'active') {
+          this._terminateRun(run, 'stopped')
+          return
+        }
+        if (goal.activation !== 'armed') this.ctx.goals.resume(run.agent, { id: goal.id, revision: goal.revision })
+      } else if (!results.some(result => result.endedBy === 'user') && !this._hasQueuedUserMessage(run)) {
+        this._completeGoalCreation(run, run.agent, run.objective)
+      }
+      run.checkToken = null
+    }).catch(error => {
+      if (!current()) return
+      this._warn('Failed to resume a saved monitoring check', error)
+      this.pause(run.sessionId, 'monitor-error')
+    })
+    return true
+  }
+
+  wait(sessionId, seconds, reason = '', signal, providerRetry = false, details = {}, restored = null) {
     try {
       if (!this.isActive(sessionId)) {
-        return Promise.reject(new Error('Persistent mode is not active for this session'))
+        return Promise.reject(new Error('LongTurn is not active for this session'))
       }
       if (
         !Number.isInteger(seconds)
@@ -1431,14 +1612,14 @@ export class PersistentRuntime {
       if (signal?.aborted) return Promise.reject(createAbortError())
       const run = this.runs.get(sessionId)
       if (!run) {
-        return Promise.reject(new Error('Persistent mode is not active for this session'))
+        return Promise.reject(new Error('LongTurn is not active for this session'))
       }
 
       const now = this.deps.now()
       const normalizedReason = typeof reason === 'string' && reason.trim().length > 0
         ? reason.trim()
         : 'waiting'
-      if (run.pendingUserIds.size > 0 || this._hasQueuedUserMessage(run)) {
+      if (!providerRetry && (run.pendingUserIds.size > 0 || this._hasQueuedUserMessage(run))) {
         return Promise.resolve({
           waited: false,
           endedBy: 'user',
@@ -1446,14 +1627,15 @@ export class PersistentRuntime {
           reason: normalizedReason,
         })
       }
-      const requestedMs = seconds * 1_000
+      const requestedMs = restored ? Math.max(0, restored.until - now) : seconds * 1_000
       const remaining = Math.max(0, run.deadlineAt - now)
-      const durationMs = Math.min(requestedMs, remaining)
+      const durationMs = run.rolling && remaining > 0 ? requestedMs : Math.min(requestedMs, remaining)
       const until = now + durationMs
 
       return new Promise((resolve, reject) => {
         const waiter = {
           seconds,
+          providerRetry,
           reason: normalizedReason,
           since: now,
           until,
@@ -1465,8 +1647,7 @@ export class PersistentRuntime {
           resolve,
           reject,
         }
-        run.waiters.add(waiter)
-        this._refreshResting(run)
+        this._startCheck(run, waiter, details)
 
         let handle
         try {
@@ -1507,10 +1688,10 @@ export class PersistentRuntime {
     }
   }
 
-  watchFile(sessionId, filePath, timeoutSeconds, reason, signal) {
+  watchFile(sessionId, filePath, timeoutSeconds, reason, signal, details = {}, restored = null) {
     try {
       if (!this.isActive(sessionId)) {
-        return Promise.reject(new Error('Persistent mode is not active for this session'))
+        return Promise.reject(new Error('LongTurn is not active for this session'))
       }
       if (
         typeof filePath !== 'string'
@@ -1537,14 +1718,20 @@ export class PersistentRuntime {
       if (signal?.aborted) return Promise.reject(createAbortError())
       const run = this.runs.get(sessionId)
       if (!run) {
-        return Promise.reject(new Error('Persistent mode is not active for this session'))
+        return Promise.reject(new Error('LongTurn is not active for this session'))
       }
       const now = this.deps.now()
       const normalizedReason = reason.trim()
-      const baseline = this._statWatchTarget(filePath)
-      const requestedMs = timeoutSeconds * 1_000
+      if (run.pendingUserIds.size > 0 || this._hasQueuedUserMessage(run)) {
+        return Promise.resolve({
+          watched: false, changed: false, path: filePath, reason: normalizedReason, elapsedMs: 0, endedBy: 'user',
+        })
+      }
+      const baseline = restored?.baseline ?? this._statWatchTarget(filePath)
+      const changedWhileAway = restored && !this._watchBaselinesEqual(baseline, this._statWatchTarget(filePath))
+      const requestedMs = restored ? Math.max(0, restored.until - now) : timeoutSeconds * 1_000
       const remaining = Math.max(0, run.deadlineAt - now)
-      const durationMs = Math.min(requestedMs, remaining)
+      const durationMs = run.rolling && remaining > 0 ? requestedMs : Math.min(requestedMs, remaining)
       const until = now + durationMs
 
       return new Promise((resolve, reject) => {
@@ -1564,9 +1751,12 @@ export class PersistentRuntime {
           resolve,
           reject,
         }
-        run.waiters.add(waiter)
-        this._refreshResting(run)
+        this._startCheck(run, waiter, details)
 
+        if (changedWhileAway) {
+          this._settleWaiter(run, waiter, { changed: true })
+          return
+        }
         let timeoutHandle
         try {
           timeoutHandle = this.deps.setTimeout(() => {
@@ -1661,7 +1851,7 @@ export class PersistentRuntime {
     try {
       snapshots = this.store.listSnapshots()
     } catch (error) {
-      this._warn('Failed to scan Persistent mode snapshots', error)
+      this._warn('Failed to scan LongTurn snapshots', error)
       return report
     }
     const controller = this._normalizeSessionController(sessionController)
@@ -1672,7 +1862,7 @@ export class PersistentRuntime {
         ? raw.sessionId
         : null
       if (sessionId === null) {
-        this._warn('Skipping Persistent mode snapshot without a session id', raw)
+        this._warn('Skipping LongTurn snapshot without a session id', raw)
         report.skipped.push({ sessionId: null, reason: 'malformed' })
         continue
       }
@@ -1692,7 +1882,7 @@ export class PersistentRuntime {
         && raw.previousPhase !== 'running'
       ) {
         this._warn(
-          `Skipping malformed Persistent mode snapshot for ${sessionId}: invalid suspended previousPhase`,
+          `Skipping malformed LongTurn snapshot for ${sessionId}: invalid suspended previousPhase`,
         )
         report.skipped.push({ sessionId, reason: 'malformed' })
         continue
@@ -1712,7 +1902,7 @@ export class PersistentRuntime {
             } catch (error) {
               if (this.disposed) break
               this._warn(
-                `Failed to resolve a live agent while expiring Persistent mode session ${sessionId}: ${errorMessage(error)}`,
+                `Failed to resolve a live agent while expiring LongTurn session ${sessionId}: ${errorMessage(error)}`,
                 error,
               )
             }
@@ -1745,7 +1935,7 @@ export class PersistentRuntime {
         )
       ) {
         this._warn(
-          `Skipping malformed Persistent mode snapshot for ${sessionId}: invalid run timing or goal id`,
+          `Skipping malformed LongTurn snapshot for ${sessionId}: invalid run timing or goal id`,
         )
         report.skipped.push({ sessionId, reason: 'malformed' })
         continue
@@ -1759,7 +1949,7 @@ export class PersistentRuntime {
         } catch (error) {
           if (this.disposed) break
           this._warn(
-            `Failed to resolve a live agent for Persistent mode session ${sessionId}: ${errorMessage(error)}`,
+            `Failed to resolve a live agent for LongTurn session ${sessionId}: ${errorMessage(error)}`,
             error,
           )
           report.skipped.push({ sessionId, reason: 'agent' })
@@ -1781,7 +1971,7 @@ export class PersistentRuntime {
             goal = this.ctx?.goals?.get?.(agent)
           } catch (error) {
             this._warn(
-              `Failed to inspect the goal for Persistent mode session ${sessionId}: ${errorMessage(error)}`,
+              `Failed to inspect the goal for LongTurn session ${sessionId}: ${errorMessage(error)}`,
               error,
             )
             report.skipped.push({ sessionId, reason: 'goal' })
@@ -1808,7 +1998,8 @@ export class PersistentRuntime {
 
         if (this.disposed) break
         const restored = this._buildRestoredRun(raw, {
-          phase: restoredGoal === null ? 'armed' : 'running',
+          phase: restoredGoal || (raw.objective && (raw.status === 'running' || raw.previousPhase === 'running'))
+            ? 'running' : 'armed',
           agent,
           goal: restoredGoal,
           statePath: typeof raw.statePath === 'string' && raw.statePath.length > 0
@@ -1821,6 +2012,9 @@ export class PersistentRuntime {
           restored.pausedRemainingMs = Math.max(0, restored.deadlineAt - this.deps.now())
           if (restoredGoal?.activation === 'armed') this.ctx.goals.disarm(agent)
         }
+        if (restored.parkedChecks.length && !restored.paused && restoredGoal?.activation === 'armed') {
+          this.ctx.goals.disarm(agent)
+        }
         this.runs.set(sessionId, restored)
         const initialPhase = restored.phase
         if (
@@ -1831,7 +2025,7 @@ export class PersistentRuntime {
             await this.reconstructSubagents(restored, agent)
           } catch (error) {
             this._warn(
-              `Failed to reconstruct subagents for Persistent mode session ${sessionId}: ${errorMessage(error)}`,
+              `Failed to reconstruct subagents for LongTurn session ${sessionId}: ${errorMessage(error)}`,
               error,
             )
           }
@@ -1849,7 +2043,7 @@ export class PersistentRuntime {
             continue
           }
         }
-        if (restoredGoal !== null && restoredGoal.activation !== 'armed' && !restored.paused) {
+        if (restoredGoal !== null && restoredGoal.activation !== 'armed' && !restored.paused && !restored.parkedChecks.length) {
           try {
             const resumed = this.ctx.goals.resume(agent, {
               id: restoredGoal.id,
@@ -1867,7 +2061,7 @@ export class PersistentRuntime {
             restored.goalRef = { id: restoredGoal.id, revision: restoredGoal.revision }
           } catch (error) {
             this._warn(
-              `Failed to resume the goal for Persistent mode session ${sessionId}: ${errorMessage(error)}`,
+              `Failed to resume the goal for LongTurn session ${sessionId}: ${errorMessage(error)}`,
               error,
             )
             this._abortSubagentRecovery(sessionId)
@@ -1887,7 +2081,7 @@ export class PersistentRuntime {
           } catch (error) {
             this.runs.delete(sessionId)
             this._warn(
-              `Failed to schedule the restored Persistent mode timer for ${sessionId}: ${errorMessage(error)}`,
+              `Failed to schedule the restored LongTurn timer for ${sessionId}: ${errorMessage(error)}`,
               error,
             )
             if (restoredGoal !== null) {
@@ -1902,13 +2096,20 @@ export class PersistentRuntime {
             continue
           }
           this._scheduleWrapUp(restored)
+          if (!this._restoreChecks(restored) && restored.phase === 'running' && !restoredGoal && restored.objective) {
+            this._completeGoalCreation(restored, agent, restored.objective)
+            if (!restored.goalId) {
+              report.skipped.push({ sessionId, reason: 'resume-failed' })
+              continue
+            }
+          }
           this._writeInitialState(restored)
           this._writeSnapshot(restored)
           report.restored.push(sessionId)
         }
       } catch (error) {
         this._warn(
-          `Failed to restore Persistent mode session ${sessionId}: ${errorMessage(error)}`,
+          `Failed to restore LongTurn session ${sessionId}: ${errorMessage(error)}`,
           error,
         )
         report.skipped.push({ sessionId, reason: 'error' })
@@ -1950,7 +2151,7 @@ export class PersistentRuntime {
       } catch (error) {
         liveLookupFailed = true
         failure = error
-        this._warn('Failed to look up the live agent while stopping Persistent mode', error)
+        this._warn('Failed to look up the live agent while stopping LongTurn', error)
       }
 
       if (liveLookupFailed || live === agent) {
@@ -1963,7 +2164,7 @@ export class PersistentRuntime {
           } catch (error) {
             goalReadFailed = true
             failure = error
-            this._warn('Failed to read the current goal while stopping Persistent mode', error)
+            this._warn('Failed to read the current goal while stopping LongTurn', error)
           }
         }
 
@@ -1977,7 +2178,7 @@ export class PersistentRuntime {
             requiresOffLog = false
           } catch (error) {
             failure = error
-            this._warn('Failed to pause the goal while stopping Persistent mode', error)
+            this._warn('Failed to pause the goal while stopping LongTurn', error)
           }
           if (!paused) needDisarm = true
         } else {
@@ -1992,7 +2193,7 @@ export class PersistentRuntime {
           } catch (error) {
             stopped = false
             failure = error
-            this._warn('Failed to disarm the goal while stopping Persistent mode', error)
+            this._warn('Failed to disarm the goal while stopping LongTurn', error)
           }
         }
       }
@@ -2014,7 +2215,7 @@ export class PersistentRuntime {
           this._scheduleWrapUp(run)
         }
       } catch (error) {
-        this._warn('Failed to reschedule Persistent mode expiry after stop failure', error)
+        this._warn('Failed to reschedule LongTurn expiry after stop failure', error)
       }
       return false
     }
@@ -2025,6 +2226,7 @@ export class PersistentRuntime {
     run.wrapUp = false
     run.recoveredFromRestart = false
     run.activeSubagentIds?.clear?.()
+    this.supervisor.cancel(run)
     this._abortSubagentRecovery(run.sessionId)
     run.pendingUserIds.clear()
     this._finalizeState(run)
@@ -2047,6 +2249,7 @@ export class PersistentRuntime {
     run.wrapUp = false
     run.recoveredFromRestart = false
     run.activeSubagentIds?.clear?.()
+    this.supervisor.cancel(run)
     this._abortSubagentRecovery(run.sessionId)
     run.pendingUserIds.clear()
     this._finalizeState(run)
@@ -2080,7 +2283,7 @@ export class PersistentRuntime {
       this._terminateRun(run, 'complete')
       return
     }
-    if (goal.activation === 'disarmed') {
+    if (goal.activation === 'disarmed' && !run.checkToken) {
       if (this._terminateRun(run, 'stopped', { queueReconciliation: true })) {
         run.disarmedByGoal = true
       }
@@ -2104,26 +2307,26 @@ export class PersistentRuntime {
           if (this.runs.get(run.sessionId) !== run) return
           const result = commands.execute(
             agent,
-            '/persistent off',
+            '/longturn off',
             [],
             new AbortController().signal,
           )
           if (result && typeof result.catch === 'function') {
             result.catch((error) => {
-              this._warn('Failed to reconcile persistentMode projection', error)
+              this._warn('Failed to reconcile longTurn projection', error)
             })
           } else if (result && typeof result.then === 'function') {
             Promise.resolve(result).catch((error) => {
-              this._warn('Failed to reconcile persistentMode projection', error)
+              this._warn('Failed to reconcile longTurn projection', error)
             })
           }
         } catch (error) {
-          this._warn('Failed to reconcile persistentMode projection', error)
+          this._warn('Failed to reconcile longTurn projection', error)
         }
       })
     } catch (error) {
       run.offLogQueued = false
-      this._warn('Failed to schedule persistentMode projection reconciliation', error)
+      this._warn('Failed to schedule longTurn projection reconciliation', error)
     }
   }
 
@@ -2149,7 +2352,7 @@ export class PersistentRuntime {
       return
     } catch (error) {
       this._warn(
-        `Failed to pause the live goal for Persistent mode session ${agent?.id ?? ''}; falling back to disarm`,
+        `Failed to pause the live goal for LongTurn session ${agent?.id ?? ''}; falling back to disarm`,
         error,
       )
     }
@@ -2157,7 +2360,7 @@ export class PersistentRuntime {
       this.ctx?.goals?.disarm?.(agent)
     } catch (error) {
       this._warn(
-        `Failed to disarm the live goal for Persistent mode session ${agent?.id ?? ''}`,
+        `Failed to disarm the live goal for LongTurn session ${agent?.id ?? ''}`,
         error,
       )
     }
@@ -2232,6 +2435,15 @@ export class PersistentRuntime {
     return {
       sessionId: snapshot.sessionId,
       phase,
+      textTools: snapshot.textTools === true,
+      work: recoverWork(snapshot.work, objective, snapshot.feedback),
+      rolling: snapshot.rolling === true && snapshot.budgetMs === DAY,
+      monitor: snapshot.monitor && typeof snapshot.monitor.reason === 'string' ? snapshot.monitor : null,
+      parkedChecks: Array.isArray(snapshot.pendingChecks) ? snapshot.pendingChecks.filter(check =>
+        check && Number.isFinite(check.until) && typeof check.reason === 'string' && check.reason.trim() &&
+        (!check.path || (typeof check.path === 'string' && path.isAbsolute(check.path) && check.baseline))
+      ) : [],
+      feedback: typeof snapshot.feedback === 'string' ? snapshot.feedback : null,
       budgetMs: snapshot.budgetMs,
       startedAt: snapshot.startedAt,
       deadlineAt: snapshot.deadlineAt,
@@ -2256,7 +2468,7 @@ export class PersistentRuntime {
       pendingUserIds: new Set(),
       paused,
       pausedRemainingMs,
-      pauseReason: snapshot.pauseReason === 'repeated-reply' ? snapshot.pauseReason : null,
+      pauseReason: ['repeated-reply', 'provider-unavailable', 'no-progress', 'needs-review', 'monitor-error'].includes(snapshot.pauseReason) ? snapshot.pauseReason : null,
       wrapUp: snapshot.wrapUp === true,
       wrapUpTimer: null,
       lastAssistantText: null,
@@ -2299,7 +2511,7 @@ export class PersistentRuntime {
         updatedAt: now,
       })
     } catch (error) {
-      this._warn(`Failed to finalize restored Persistent mode STATE.md for ${sessionId}`, error)
+      this._warn(`Failed to finalize restored LongTurn STATE.md for ${sessionId}`, error)
     }
     const finalized = {
       sessionId,
@@ -2326,7 +2538,7 @@ export class PersistentRuntime {
     try {
       this.store.saveSnapshot(sessionId, finalized)
     } catch (error) {
-      this._warn(`Failed to persist finalized Persistent mode snapshot for ${sessionId}`, error)
+      this._warn(`Failed to persist finalized LongTurn snapshot for ${sessionId}`, error)
     }
   }
 
@@ -2370,8 +2582,15 @@ export class PersistentRuntime {
   }
 
   _snapshot(run, overrides = {}) {
+    const pendingChecks = isActivePhase(run.phase) ? this._pendingChecks(run) : []
     return {
+      ...(pendingChecks.length ? { pendingChecks } : {}),
+      ...(run.work ? { work: run.work } : {}),
+      ...(run.textTools ? { textTools: true } : {}),
+      ...(run.monitor && isActivePhase(run.phase) ? { monitor: run.monitor } : {}),
       sessionId: run.sessionId,
+      ...(run.rolling ? { rolling: true } : {}),
+      ...(run.feedback ? { feedback: run.feedback } : {}),
       status: overrides.status ?? (run.paused === true ? 'paused' : run.phase),
       previousPhase: overrides.previousPhase ?? (run.paused === true ? run.phase : null),
       budgetMs: run.budgetMs,
@@ -2395,7 +2614,7 @@ export class PersistentRuntime {
     try {
       this.store.saveSnapshot(run.sessionId, this._snapshot(run, overrides))
     } catch (error) {
-      this._warn('Failed to persist Persistent mode snapshot', error)
+      this._warn('Failed to persist LongTurn snapshot', error)
     }
   }
 
@@ -2443,7 +2662,7 @@ export class PersistentRuntime {
       try {
         this.deps.clearTimeout(timer)
       } catch (error) {
-        this._warn('Failed to clear a persistent_wait timer', error)
+        this._warn('Failed to clear a longturn_wait timer', error)
       }
     }
     if (waiter.pollTimer !== null && waiter.pollTimer !== undefined) {
@@ -2452,7 +2671,7 @@ export class PersistentRuntime {
       try {
         this.deps.clearTimeout(timer)
       } catch (error) {
-        this._warn('Failed to clear a persistent_watch_file polling timer', error)
+        this._warn('Failed to clear a longturn_watch_file polling timer', error)
       }
     }
     if (
@@ -2468,6 +2687,12 @@ export class PersistentRuntime {
     }
     run.waiters.delete(waiter)
     this._refreshResting(run)
+    if (!waiter.providerRetry && !this.disposed && !run.paused && run.phase === 'running' && run.monitor) {
+      if (run.resting) run.monitor.nextCheckAt = run.resting.until
+      else delete run.monitor.nextCheckAt
+      run.monitor.lastWake = outcome.endedBy ?? (outcome.changed ? 'changed' : outcome.abort ? 'aborted' : outcome.error ? 'error' : 'timeout')
+      this._writeSnapshot(run)
+    }
     if (outcome.abort) {
       waiter.reject(createAbortError())
     } else if (outcome.error !== undefined) {
@@ -2521,7 +2746,9 @@ export class PersistentRuntime {
         if (typeof message?.id === 'string') {
           run.pendingUserIds.add(message.id)
         }
-        if (run.resting) this._wakeWaiters(run, 'user')
+        this.supervisor.cancel(run)
+        run.finishIntent = null
+        if (run.resting && !run.retrying) this._wakeWaiters(run, 'user')
         return
       }
       if (run.phase !== 'armed') return
@@ -2529,7 +2756,7 @@ export class PersistentRuntime {
       if (typeof message?.id !== 'string') return
       run.candidateIds.add(message.id)
     } catch (error) {
-      this._warn('Failed to record an inbox candidate for Persistent mode', error)
+      this._warn('Failed to record an inbox candidate for LongTurn', error)
     }
   }
 
@@ -2542,7 +2769,7 @@ export class PersistentRuntime {
         run.pendingUserIds.delete(message.id)
       }
     } catch (error) {
-      this._warn('Failed to discard an inbox candidate for Persistent mode', error)
+      this._warn('Failed to discard an inbox candidate for LongTurn', error)
     }
   }
 
@@ -2554,7 +2781,167 @@ export class PersistentRuntime {
         run.pendingUserIds.delete(message.id)
       }
     } catch (error) {
-      this._warn('Failed to track a claimed inbox message for Persistent mode', error)
+      this._warn('Failed to track a claimed inbox message for LongTurn', error)
+    }
+  }
+
+  async onRequestFinish(payload, next) {
+    const { agent, turn, step, signal, reason } = payload
+    const failure = payload.failure ?? reason?.failure
+    const run = this.runs.get(agent?.id)
+    if (!run || run.agent !== agent || run.phase !== 'running' || run.paused ||
+        signal?.aborted || this.disposed || !isTransientFailure(failure)) return next()
+
+    // Give the provider's own policy and any adapter-specific repair first refusal.
+    const action = await next()
+    const active = () => !signal?.aborted && !this.disposed && !run.paused &&
+      this.runs.get(run.sessionId) === run && run.phase === 'running' &&
+      this.ctx.agents.get(run.sessionId) === agent && this.deps.now() < run.deadlineAt
+    if (action || !active() || payload.retryPolicy?.mode === 'always') return action
+    const previous = run.failedStep
+    const attempt = previous?.turn === turn && previous?.step === step ? previous.attempt + 1 : 1
+    const seconds = Math.ceil(retryDelayMs(failure, attempt) / 1000)
+    if (attempt > MAX_PROVIDER_RETRIES || seconds > MAX_WAIT_SECONDS ||
+        seconds * 1000 >= run.deadlineAt - this.deps.now()) {
+      this.pause(run.sessionId, 'provider-unavailable')
+      return
+    }
+    run.failedStep = { turn, step, attempt }
+    run.retrying = attempt
+    try {
+      const result = await this.wait(run.sessionId, seconds, 'Provider busy', signal, true)
+      if (result.endedBy === 'timer' && active()) return { kind: 'retry' }
+    } catch (error) {
+      if (!signal?.aborted) this._warn('Provider retry wait failed', error)
+    } finally {
+      run.retrying = null
+    }
+  }
+
+  finish(sessionId, outcome, summary) {
+    const run = this.runs.get(sessionId)
+    if (!run || run.phase !== 'running' || !this.isActive(sessionId)) {
+      throw new Error('No running LongTurn task.')
+    }
+    if (outcome !== 'complete' && outcome !== 'blocked') throw new Error('Invalid completion status.')
+    if (run.pendingUserIds.size || this._hasQueuedUserMessage(run)) {
+      throw new Error('Read the pending user feedback before finishing.')
+    }
+    const missing = checkSummary(run.work)
+    if (outcome === 'complete' && missing) {
+      throw new Error('Missing verified evidence: ' + missing + '. Verify first or report a real external blocker.')
+    }
+    this.checkpoint(sessionId, summary)
+    run.finishIntent = { outcome, summary: summary.trim(), turn: run.currentTurn }
+    // Keep retry coverage through the final answer; steering can still supersede this intent.
+    return { outcome, next: 'Deliver your final response now.' }
+  }
+
+  onTurnStopping({ agent, turn, signal }) {
+    const run = this.runs.get(agent?.id)
+    if (!run || run.agent !== agent || run.phase !== 'running' || run.currentTurn !== turn ||
+        signal?.aborted || run.paused || this.disposed || this.ctx.agents.get(agent.id) !== agent ||
+        !this.isActive(agent.id) || this.deps.now() >= run.deadlineAt ||
+        agent.inbox?.nextStep?.length || agent.inbox?.nextTurn?.length || run.pendingUserIds.size ||
+        typeof agent.steer !== 'function') return
+    const candidate = run.finishIntent?.turn === turn && run.finalTextReady
+    if (candidate && run.finishIntent.outcome === 'blocked') return
+    if (run.stoppingStep === run.currentStep && run.currentStep != null) return
+    run.stoppingStep = run.currentStep
+    const text = run.roundReply
+    if (text) {
+      const count = run.inlineReply?.text === text ? run.inlineReply.count + 1 : 1
+      run.inlineReply = { text, count }
+      if (count >= 3) {
+        this.pause(agent.id, 'repeated-reply')
+        return
+      }
+    }
+    if (run.invalidAction) {
+      run.finishIntent = null
+      run.work.idle++
+      this._writeSnapshot(run)
+      return this._steer(run)
+    }
+    if (run.work && text && run.finalTextReady && (this.ctx.llm?.stream || run.work.items.some(i => i.kind !== 'task'))) {
+      return this.supervisor.decide(run, signal).then(done => {
+        if (!done && this.supervisor.active(run) && !signal?.aborted && !run.pendingUserIds.size &&
+            !agent.inbox?.nextStep?.length && !agent.inbox?.nextTurn?.length) this._steer(run)
+      }).catch(error => {
+        this._warn('LongTurn could not verify delivery', error)
+        if (this.supervisor.active(run)) this.pause(agent.id, 'needs-review')
+      })
+    }
+    if (!candidate) this._steer(run)
+  }
+
+  _steer(run) {
+    const agent = run.agent
+    // Tool work or human feedback resets the idle streak. A long productive turn
+    // must not consume a quota of reminders intended to catch idle text loops.
+    if (run.inlineReminders >= MAX_IDLE_STEPS) return
+    const actions = [
+      'Continue the original task in this same turn. Apply new feedback, then take the next concrete action.',
+      'Compare the requested outcome with actual evidence. Use a tool to check what is still uncertain.',
+      'Change approach if stuck. Correct the outstanding defect or identify the missing prerequisite.',
+      'Do not send another progress-only reply. Verify the result or explain the concrete blocker.',
+    ]
+    const reminder = run.invalidAction
+      ? 'No tool ran. Reply with one JSON object using the current longturn_call token, an exact available tool name and an arguments object.'
+      : moreWork(run) || (run.finishIntent
+      ? 'Deliver the verified result or blocker to the user now.'
+      : (run.monitor ? 'Check the monitored condition now. If still pending, use longturn_wait or longturn_watch_file. ' : '')
+        + actions[run.inlineReminders] + ' When done, deliver the result and evidence. Use longturn_finish for a confirmed result or genuine blocker if available.')
+    agent.steer(Object.freeze({
+      id: randomUUID(), role: 'user',
+      source: Object.freeze({ kind: 'longturn' }),
+      content: Object.freeze([Object.freeze({ type: 'text', text: reminder })]),
+    }))
+    run.inlineReminders++
+  }
+
+  _settleTurn(run, reason) {
+    if (run.paused || run.phase !== 'running' || this.disposed) return
+    if (reason === 'aborted' || reason === 'blocked' || reason === 'error') {
+      if (!run.goalId) this._terminateRun(run, 'stopped', { queueReconciliation: true })
+      return
+    }
+    if (reason !== 'completed' && reason !== 'max-tokens') return
+    if (run.pendingUserIds.size || this._hasQueuedUserMessage(run) || run.agent.inbox?.nextStep?.length ||
+        run.agent.inbox?.nextTurn?.length || this.deps.now() >= run.deadlineAt) return
+    if (run.finishIntent && run.finishIntent.turn === run.currentTurn && run.finalTextReady && reason === 'completed') {
+      const { outcome, summary } = run.finishIntent
+      if (run.goalId) {
+        // Goal mutations append session events. Wait until turn/end dispatch exits.
+        const intent = run.finishIntent
+        this.deps.queueMicrotask(() => {
+          if (this.runs.get(run.sessionId) !== run || this.disposed || run.paused ||
+              run.phase !== 'running' || run.finishIntent !== intent || run.pendingUserIds.size ||
+              this.ctx.agents.get(run.sessionId) !== run.agent) return
+          try {
+            const goal = this.ctx.goals.get(run.agent)
+            if (goal?.id !== run.goalId || goal.phase !== 'active') return
+            const ref = { id: goal.id, revision: goal.revision }
+            if (outcome === 'complete') this.ctx.goals.complete(run.agent, ref)
+            else this.ctx.goals.block(run.agent, ref, { code: 'external-blocker', message: summary })
+          } catch (error) {
+            this._warn('Could not finish recovery Goal', error)
+            this.pause(run.sessionId, 'goal-error')
+          }
+        })
+        return
+      }
+      this._terminateRun(run, outcome === 'complete' ? 'complete' : 'stopped', { queueReconciliation: !run.silentControl })
+      return
+    }
+    if (!run.goalId) {
+      const turn = run.currentTurn
+      this.deps.queueMicrotask(() => {
+        if (run.currentTurn === turn && !run.paused && !run.pendingUserIds.size &&
+            !this._hasQueuedUserMessage(run) && this.deps.now() < run.deadlineAt) {
+          this._completeGoalCreation(run, run.agent, run.objective)
+        }
+      })
     }
   }
 
@@ -2568,6 +2955,13 @@ export class PersistentRuntime {
       if (!run) return
 
       if (event.type === 'turn/start') {
+        run.finishIntent = null
+        run.finalTextReady = false
+        run.inlineReply = null
+        run.inlineReminders = 0
+        run.stoppingStep = null
+        run.currentStep = null
+        run.failedStep = null
         run.autoRound = null
         run.roundReply = null
         const turn = event.data?.turn
@@ -2576,7 +2970,19 @@ export class PersistentRuntime {
         return
       }
 
+      if (event.type === 'step/start') {
+        this._refreshWindow(run)
+        run.invalidAction = false
+        run.currentStep = event.data?.step
+        run.roundReply = null
+        run.finalTextReady = false
+        return
+      }
+
       if (event.type === 'tool/call' || event.type === 'tool/result') {
+        if (event.type === 'tool/call') run.finishIntent = null
+        run.inlineReply = null
+        run.inlineReminders = 0
         run.autoRound = null
         run.repeatedReply = null
         return
@@ -2600,7 +3006,8 @@ export class PersistentRuntime {
           .join('\n')
           .trim()
         if (text === '') return
-        run.roundReply = text.length <= ASSISTANT_CHECKPOINT_LIMIT ? text : null
+        run.finalTextReady = !event.data?.interrupted
+        run.roundReply = text.replace(/\s+/g, ' ')
         run.lastAssistantText = text.slice(0, ASSISTANT_CHECKPOINT_LIMIT)
         run.lastAssistantAt = Number.isFinite(event.time)
           ? event.time
@@ -2609,6 +3016,7 @@ export class PersistentRuntime {
       }
 
       if (event.type === 'turn/end') {
+        this._settleTurn(run, event.data?.reason?.kind)
         const round = run.autoRound
         run.autoRound = null
         if (round && run.roundReply && event.data?.reason?.kind === 'completed'
@@ -2657,6 +3065,12 @@ export class PersistentRuntime {
       if (event.type !== 'user/message') return
       const data = event.data
       const source = data?.source
+      // Clock and compaction updates are logged as user/message too. They
+      // neither change the user's instructions nor invalidate verified work.
+      if (source?.kind === 'longturn' || source?.kind === 'runtime-context' || source?.kind === 'stop-that-shit') return
+      run.finishIntent = null
+      run.inlineReply = null
+      run.inlineReminders = 0
       run.autoRound = source?.kind === 'goal' && source.goalId === run.goalId && source.round > 0
         ? source : null
       if (!run.autoRound) run.repeatedReply = null
@@ -2666,6 +3080,15 @@ export class PersistentRuntime {
         && typeof data.id === 'string'
       ) {
         run.pendingUserIds.delete(data.id)
+        if (run.phase === 'running' && !run.paused) {
+          this.supervisor.cancel(run)
+          const text = (data.content ?? []).filter(b => b?.type === 'text').map(b => b.text).join('\n').trim()
+          if (text) {
+            if (run.work) addRequirements(run.work, text, true)
+            run.feedback = [run.feedback, text].filter(Boolean).join('\n').slice(-4000)
+            this._writeSnapshot(run)
+          }
+        }
       }
       if (run.paused) return
       if (run.phase !== 'armed') return
@@ -2694,19 +3117,12 @@ export class PersistentRuntime {
       run.phase = 'running'
       run.agent = agent
       run.objective = objective
-      try {
-        this.deps.queueMicrotask(() => {
-          this._completeGoalCreation(run, agent, objective)
-        })
-      } catch (error) {
-        this._failRun(
-          run,
-          `Failed to schedule goal creation: ${errorMessage(error)}`,
-          error,
-        )
-      }
+      run.work = newWork(objective)
+      if (run.rolling) this.updateBudget(sessionId, DAY, true)
+      this._writeInitialState(run)
+      this._writeSnapshot(run)
     } catch (error) {
-      this._warn('Failed to process a session event for Persistent mode', error)
+      this._warn('Failed to process a session event for LongTurn', error)
     }
   }
 
@@ -2769,7 +3185,7 @@ export class PersistentRuntime {
       if (existing && existing.phase !== 'complete') {
         this._failRun(
           run,
-          'An unfinished goal already exists; Persistent mode was stopped.',
+          'An unfinished goal already exists; LongTurn was stopped.',
         )
         return
       }
@@ -2848,7 +3264,7 @@ export class PersistentRuntime {
         this._terminateRun(run, 'stopped')
       }
     } catch (error) {
-      this._warn('Failed to process goal/changed for Persistent mode', error)
+      this._warn('Failed to process goal/changed for LongTurn', error)
     }
   }
 
@@ -2885,7 +3301,7 @@ export class PersistentRuntime {
         run.disarmedByGoal = true
       }
     } catch (error) {
-      this._warn('Failed to process goal/activation-changed for Persistent mode', error)
+      this._warn('Failed to process goal/activation-changed for LongTurn', error)
     }
   }
 
@@ -2897,6 +3313,7 @@ export class PersistentRuntime {
     }
 
     for (const run of this.runs.values()) {
+      this.supervisor.cancel(run)
       const wasActive = isActivePhase(run.phase)
       this._clearTimer(run)
       this._clearWrapUpTimer(run)
@@ -2914,7 +3331,7 @@ export class PersistentRuntime {
         if (!goal || goal.id !== run.goalId) continue
         this.ctx.goals.disarm(agent)
       } catch (error) {
-        this._warn('Failed to disarm the goal while disposing Persistent mode', error)
+        this._warn('Failed to disarm the goal while disposing LongTurn', error)
       }
     }
 
@@ -2924,7 +3341,7 @@ export class PersistentRuntime {
       try {
         dispose()
       } catch (error) {
-        this._warn('Failed to remove a Persistent mode event listener', error)
+        this._warn('Failed to remove a LongTurn event listener', error)
       }
     }
     this.runs.clear()

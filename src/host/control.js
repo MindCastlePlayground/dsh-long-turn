@@ -1,5 +1,5 @@
 /**
- * Owner-only HTTP control surface for the Persistent pane.
+ * Owner-only HTTP control surface for the LongTurn pane.
  *
  * UI actions use this route instead of executing slash commands: they mutate
  * the same Host runtime without appending command/run or command/done records
@@ -7,8 +7,8 @@
  * transcript rows and feedback.
  */
 
-export const CONTROL_ROUTE_PATH = '/persistent-mode/control'
-export const CONTROL_CLIENT_ROUTE = 'persistent-mode/control'
+export const CONTROL_ROUTE_PATH = '/longturn/control'
+export const CONTROL_CLIENT_ROUTE = 'longturn/control'
 export const MAX_CONTROL_BODY_BYTES = 4096
 
 const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/
@@ -28,13 +28,23 @@ function finiteOrNull(value) {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
 
-/** Project live runtime status into the persistentMode view. */
+/** Project live runtime status into the longTurn view. */
 export function modeFromRuntimeStatus(status) {
   if (!status || typeof status !== 'object' || !ACTIVE_PHASES.has(status.phase)) {
     return { ...INACTIVE_MODE }
   }
   return {
     active: true,
+    ...(status.rolling ? { rolling: true } : {}),
+    ...(status.work ? { work: status.work } : {}),
+    ...(status.reviewing ? { reviewing: true } : {}),
+    ...(status.textTools ? { textTools: true } : {}),
+    ...(status.monitor ? { monitor: {
+      resultReady: status.monitor.resultReady === true,
+      stopWhen: status.monitor.stopWhen?.slice(0, 180),
+      lastStatus: status.monitor.lastStatus?.slice(0, 180),
+    } } : {}),
+    ...(status.retrying ? { retrying: status.retrying } : {}),
     ...(status.resting ? { resting: { until: status.resting.until, reason: status.resting.reason.slice(0, 240) } } : {}),
     paused: status.paused === true,
     ...(status.pauseReason ? { pauseReason: status.pauseReason } : {}),
@@ -116,7 +126,7 @@ export function parseControlRequest(body) {
 
 function normalizedResult(value) {
   if (!value || typeof value !== 'object') {
-    return { kind: 'error', text: 'Persistent mode returned no result.' }
+    return { kind: 'error', text: 'LongTurn returned no result.' }
   }
   if (value.kind === 'success') {
     return typeof value.text === 'string'
@@ -127,7 +137,7 @@ function normalizedResult(value) {
     kind: 'error',
     text: typeof value.text === 'string' && value.text.length > 0
       ? value.text
-      : 'Persistent mode command failed.',
+      : 'LongTurn command failed.',
   }
 }
 
@@ -204,6 +214,7 @@ export function createControlRoute(runtime, ctx) {
       try {
         result = await runtime.command({
           agent,
+          silentControl: true,
           rawInput: parsed.rawInput,
           attachments: [],
           signal: new AbortController().signal,

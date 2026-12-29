@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Persistent mode",
-    "description": "Choose a time limit in the model menu and send your goal. Pause, wake or resume the task without changing your model or reasoning setting. Automatic rounds can increase usage."
+    "title": "LongTurn",
+    "description": "Choose a fixed time limit or automatic renewal. Steer, verify, wait and resume in one task. Automatic work and independent reviews use model quota."
   }
 }

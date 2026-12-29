@@ -75,7 +75,7 @@ function parseView(value) {
     || typeof value.paused !== 'boolean'
   ) {
     throw new TypeError(
-      'Invalid persistentMode view: expected { active, paused, deadlineAt, startedAt, budgetMs }',
+      'Invalid longTurn view: expected { active, paused, deadlineAt, startedAt, budgetMs }',
     )
   }
   if (!value.active) {
@@ -85,7 +85,7 @@ function parseView(value) {
       || value.startedAt !== null
       || value.budgetMs !== null
     ) {
-      throw new TypeError('Invalid persistentMode view: inactive view must be unpaused with null timing')
+      throw new TypeError('Invalid longTurn view: inactive view must be unpaused with null timing')
     }
     return value
   }
@@ -96,18 +96,18 @@ function parseView(value) {
     || value.budgetMs <= 0
     || value.deadlineAt < value.startedAt
   ) {
-    throw new TypeError('Invalid persistentMode view: active view needs finite timing')
+    throw new TypeError('Invalid longTurn view: active view needs finite timing')
   }
   return value
 }
 
 function parseState(value) {
   if (!isRecord(value) || !hasExactKeys(value, STATE_KEYS)) {
-    throw new TypeError('Invalid persistentMode state shape')
+    throw new TypeError('Invalid longTurn state shape')
   }
   for (const key of ['active', 'paused', 'awaitingGoal']) {
     if (typeof value[key] !== 'boolean') {
-      throw new TypeError(`Invalid persistentMode state: ${key} must be a boolean`)
+      throw new TypeError(`Invalid longTurn state: ${key} must be a boolean`)
     }
   }
   const view = parseView(value.view)
@@ -118,7 +118,7 @@ function parseState(value) {
     || view.startedAt !== value.startedAt
     || view.budgetMs !== value.budgetMs
   ) {
-    throw new TypeError('Invalid persistentMode state: view must match top-level run fields')
+    throw new TypeError('Invalid longTurn state: view must match top-level run fields')
   }
   if (!value.active) {
     if (
@@ -130,35 +130,35 @@ function parseState(value) {
       || value.awaitingGoal
       || value.ownedGoalId !== null
     ) {
-      throw new TypeError('Invalid persistentMode state: inactive state must have no run or goal data')
+      throw new TypeError('Invalid longTurn state: inactive state must have no run or goal data')
     }
   } else if (
     value.paused
       ? (!isFiniteNumber(value.pausedRemainingMs) || value.pausedRemainingMs < 0)
       : value.pausedRemainingMs !== null
   ) {
-    throw new TypeError('Invalid persistentMode state: pausedRemainingMs is inconsistent with paused')
+    throw new TypeError('Invalid longTurn state: pausedRemainingMs is inconsistent with paused')
   }
   if (value.ownedGoalId !== null && typeof value.ownedGoalId !== 'string') {
-    throw new TypeError('Invalid persistentMode state: ownedGoalId must be a string or null')
+    throw new TypeError('Invalid longTurn state: ownedGoalId must be a string or null')
   }
   if (value.pendingCommandId === null) {
     if (value.pendingVerb !== null || value.pendingBudgetMs !== null) {
-      throw new TypeError('Invalid persistentMode state: pending fields are inconsistent')
+      throw new TypeError('Invalid longTurn state: pending fields are inconsistent')
     }
   } else {
     if (typeof value.pendingCommandId !== 'string') {
-      throw new TypeError('Invalid persistentMode state: pendingCommandId must be a string or null')
+      throw new TypeError('Invalid longTurn state: pendingCommandId must be a string or null')
     }
     if (!PENDING_VERBS.has(value.pendingVerb)) {
-      throw new TypeError('Invalid persistentMode state: pendingVerb is invalid')
+      throw new TypeError('Invalid longTurn state: pendingVerb is invalid')
     }
     if (
       (value.pendingVerb === 'on' || value.pendingVerb === 'budget')
         ? value.pendingBudgetMs !== null && (!isFiniteNumber(value.pendingBudgetMs) || value.pendingBudgetMs <= 0)
         : value.pendingBudgetMs !== null
     ) {
-      throw new TypeError('Invalid persistentMode state: pendingBudgetMs is invalid')
+      throw new TypeError('Invalid longTurn state: pendingBudgetMs is invalid')
     }
   }
   return value
@@ -173,9 +173,9 @@ function firstToken(args) {
 
 function pendingOnBudget(args, defaultBudgetMs) {
   const parts = args.trim().split(/\s+/u)
-  if (parts.length < 2) return defaultBudgetMs
+  if (parts.length < 2 || parts[1] === 'text') return defaultBudgetMs
   try {
-    return parseDurationMs(parts[1])
+    return parts[1] === 'auto' ? 86_400_000 : parseDurationMs(parts[1])
   } catch {
     return null
   }
@@ -186,7 +186,7 @@ function pendingBudgetArg(args) {
   const parts = args.trim().split(/\s+/u)
   if (parts.length !== 2) return null
   try {
-    return parseDurationMs(parts[1])
+    return parts[1] === 'auto' ? 86_400_000 : parseDurationMs(parts[1])
   } catch {
     return null
   }
@@ -226,7 +226,7 @@ function applyEvent(state, event, defaultBudgetMs) {
 
   if (event.type === 'command/run') {
     const data = event.data
-    if (!data || data.name !== 'persistent') return state
+    if (!data || data.name !== 'longturn') return state
     const verb = firstToken(data.args)
     if (!PENDING_VERBS.has(verb)) return state
     if (typeof data.commandId !== 'string') return state
@@ -369,7 +369,7 @@ export function applyPersistentModeEvent(state, event, options = {}) {
 export function createPersistentModeProjection(options = {}) {
   const defaultBudgetMs = normalizeBudget(options?.defaultBudgetMs)
   return {
-    key: 'persistentMode',
+    key: 'longTurn',
     stateVersion: 3,
     stateSchema: {
       parse: parseState,

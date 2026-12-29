@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: 'dsh-persistent-mode',
+  id: 'dsh-longturn',
   factory(require) {
     const React = require('react');
     const h = React.createElement;
@@ -9,12 +9,12 @@ window.__ModuleLoader__.load({
     const SLOT_PANE = 'conversation.input.model.pane';
     const SLOT_INPUT_RIGHT = 'conversation.input.right';
     const SLOT_SHELL_OVERLAY = 'shell.overlay';
-    const PANE_KEY = 'persistent-mode';
-    const INPUT_BADGE_KEY = 'persistent-input-badge';
-    const REMINDER_OVERLAY_KEY = 'persistent-reminder';
-    const DISABLE_COMMAND = '/persistent off';
-    const PAUSE_COMMAND = '/persistent pause';
-    const RESUME_COMMAND = '/persistent resume';
+    const PANE_KEY = 'longturn';
+    const INPUT_BADGE_KEY = 'longturn-input-badge';
+    const REMINDER_OVERLAY_KEY = 'longturn-reminder';
+    const DISABLE_COMMAND = '/longturn off';
+    const PAUSE_COMMAND = '/longturn pause';
+    const RESUME_COMMAND = '/longturn resume';
     const BUDGET_OPTIONS = [
       { token: '30m', ms: 30 * 60 * 1000 },
       { token: '1h', ms: 60 * 60 * 1000 },
@@ -30,7 +30,7 @@ window.__ModuleLoader__.load({
     const DEFAULT_BUDGET = '24h';
     const DEFAULT_BUDGET_INDEX = BUDGET_OPTIONS.findIndex(option => option.token === DEFAULT_BUDGET) + 1;
     const SNAP_DELAY_MS = 180;
-    const CONTROL_ROUTE = 'persistent-mode/control';
+    const CONTROL_ROUTE = 'longturn/control';
     const MODE_REFRESH_MS = 1500;
     const REMINDER_FADE_IN_MS = 220;
     const REMINDER_HOLD_MS = 2200;
@@ -928,13 +928,26 @@ window.__ModuleLoader__.load({
 
     const MESSAGES = {
       zh: {
-        menuTitle: 'Persistent 模式',
+        menuTitle: '续航',
+        checked: '工具已核验', awaiting: count => '待复核 ' + count + ' 项', reviewing: '正在复核', textMode: '文本工具',
+        checkState: { pending: '待核验', failed: '未通过', stale: '改动后待复测' },
+        testLabel: '运行测试',
+        idleHint: '多次尝试没有新结果，已暂停。可调整要求后继续。',
+        reviewHint: '复核未确认完成，已保留进度。可补充依据后继续。',
+        failedReview: '上次复核未能完成',
+        strategyHint: '重复尝试没有新结果，正在调整方法。',
+        auto: '自动续期 · 24h', fixed: '改为固定 24h',
+        rollingHint: '任务持续时，每 12 小时将剩余时间恢复到 24 小时。拖动滑块可改为固定时限。',
+        delivered: '已交付，继续监控', stopWhen: '停止条件', lastStatus: '上次检查',
         off: '关',
         on: '已开启',
         paused: '已暂停',
         runningHint: '随时补充要求，任务会继续推进。拖动滑块可调整剩余时间。',
         pausedHint: '恢复后从剩余时限继续。',
-        repeatedHint: '连续三轮回复相同且未调用工具，已暂停。可补充要求后继续。',
+        repeatedHint: '连续三次回复相同且未调用工具，已暂停。可补充要求后继续。',
+        retryHint: '服务暂时不可用，稍后自动重试当前请求。',
+        retryLabel: count => '第 ' + count + ' 次重试',
+        unavailableHint: '服务仍不可用或剩余时间不足，进度已保留。稍后可继续。',
         restingHint: '等待期间不调用模型。发送消息或立即唤醒即可继续。',
         description: '拖动滑块设置时限，下一条消息将成为持续目标。沿用当前模型和推理档位，自动续跑会增加用量。',
         timeLeft: '剩余时间',
@@ -944,24 +957,37 @@ window.__ModuleLoader__.load({
         wake: '立即唤醒', resting: '等待中',
         pause: '暂停',
         resume: '继续',
-        pauseAria: '暂停 Persistent 模式',
-        resumeAria: '继续 Persistent 模式',
-        updating: '正在更新 Persistent 模式…',
-        updateFailed: 'Persistent 模式更新失败',
+        pauseAria: '暂停 续航',
+        resumeAria: '继续 续航',
+        updating: '正在更新 续航…',
+        updateFailed: '续航更新失败',
         permissionUnknown: '未知',
         permissionNote: value => '当前权限 · ' + ({
           'workspace-write': '工作区内修改', 'read-only': '只读', 'danger-full-access': '完全访问',
         }[value] ?? value),
-        reminderOn: label => `Persistent 已开启 · 预算 ${label}`,
+        reminderOn: label => `续航已开启 · 预算 ${label}`,
         reminderBudget: label => `预算已调整为 ${label}`,
-        reminderOff: 'Persistent 已关闭',
-        reminderPaused: 'Persistent 已暂停',
-        reminderResumed: 'Persistent 已继续',
+        reminderOff: '续航已关闭',
+        reminderPaused: '续航已暂停',
+        reminderResumed: '续航已继续',
       },
       en: {
-        menuTitle: 'Persistent mode',
+        menuTitle: 'LongTurn',
+        checked: 'Tool checks', awaiting: count => 'For review ' + count, reviewing: 'Checking', textMode: 'Text tools',
+        checkState: { pending: 'Pending', failed: 'Failed', stale: 'Retest after changes' },
+        testLabel: 'Run tests',
+        idleHint: 'Paused after attempts produced no new result. Adjust the request or resume.',
+        reviewHint: 'Review could not confirm delivery. Progress saved. Add evidence or resume.',
+        failedReview: 'Last review unavailable',
+        strategyHint: 'No new results. Looking for a different approach.',
+        auto: 'Auto-renew · 24h', fixed: 'Set fixed 24h',
+        rollingHint: 'Active work renews the 24h window every 12h. Move the slider for a fixed limit.',
+        delivered: 'Delivered · Monitoring', stopWhen: 'Monitor until', lastStatus: 'Last check',
         runningHint: 'Send an update to steer the task. Adjust the slider to change the remaining time.',
         repeatedHint: 'Paused after three identical replies without tool use. Add guidance before resuming.',
+        retryHint: 'Provider unavailable. The same request will retry automatically.',
+        retryLabel: count => 'Retry ' + count,
+        unavailableHint: 'Provider unavailable or time too short to retry. Progress saved. Resume later.',
         pausedHint: 'The countdown is paused. Resume to use the remaining time.',
         restingHint: 'No model calls while waiting. Send a message or wake the task now.',
         off: 'Off',
@@ -975,17 +1001,17 @@ window.__ModuleLoader__.load({
         wake: 'Wake now', resting: 'Resting',
         pause: 'Pause',
         resume: 'Resume',
-        pauseAria: 'Pause Persistent mode',
-        resumeAria: 'Resume Persistent mode',
-        updating: 'Updating Persistent mode…',
-        updateFailed: 'Failed to update Persistent mode',
+        pauseAria: 'Pause LongTurn',
+        resumeAria: 'Resume LongTurn',
+        updating: 'Updating LongTurn…',
+        updateFailed: 'Failed to update LongTurn',
         permissionUnknown: 'Unknown',
-        permissionNote: value => `Current permissions: ${value} · Persistent does not change permissions or approval settings`,
-        reminderOn: label => `Persistent on · Budget ${label}`,
+        permissionNote: value => `Current permissions: ${value} · LongTurn does not change permissions or approval settings`,
+        reminderOn: label => `LongTurn on · Budget ${label}`,
         reminderBudget: label => `Budget updated to ${label}`,
-        reminderOff: 'Persistent off',
-        reminderPaused: 'Persistent paused',
-        reminderResumed: 'Persistent resumed',
+        reminderOff: 'LongTurn off',
+        reminderPaused: 'LongTurn paused',
+        reminderResumed: 'LongTurn resumed',
       },
     };
     let hostContext = null;
@@ -1060,6 +1086,12 @@ window.__ModuleLoader__.load({
         active: true,
         paused: value.paused === true,
         pauseReason: value.pauseReason,
+        rolling: value.rolling === true,
+        monitor: value.monitor,
+        work: value.work,
+        reviewing: value.reviewing === true,
+        textTools: value.textTools === true,
+        retrying: value.retrying,
         resting: value.resting && typeof value.resting.reason === 'string' && finite(value.resting.until)
           ? { reason: value.resting.reason, until: value.resting.until } : null,
         deadlineAt: finite(value.deadlineAt),
@@ -1081,7 +1113,7 @@ window.__ModuleLoader__.load({
 
     function projectionModeOf(ctx, sessionId) {
       try {
-        return ctx?.sessions?.list?.getSnapshot?.()?.projectionsBySession?.[sessionId]?.values?.persistentMode;
+        return ctx?.sessions?.list?.getSnapshot?.()?.projectionsBySession?.[sessionId]?.values?.longTurn;
       } catch {
         return undefined;
       }
@@ -1179,11 +1211,11 @@ window.__ModuleLoader__.load({
     function controlRequestForLine(line) {
       if (line === DISABLE_COMMAND) return { action: 'off' };
       if (line === PAUSE_COMMAND) return { action: 'pause' };
-      if (line === '/persistent wake') return { action: 'wake' };
+      if (line === '/longturn wake') return { action: 'wake' };
       if (line === RESUME_COMMAND) return { action: 'resume' };
-      const budgetMatch = /^\/persistent budget (\S+)$/.exec(line);
+      const budgetMatch = /^\/longturn budget (\S+)$/.exec(line);
       if (budgetMatch) return { action: 'budget', budget: budgetMatch[1] };
-      const onMatch = /^\/persistent on(?: (\S+))?$/.exec(line);
+      const onMatch = /^\/longturn on(?: (\S+))?$/.exec(line);
       if (onMatch) return onMatch[1] === undefined ? { action: 'on' } : { action: 'on', budget: onMatch[1] };
       return null;
     }
@@ -1200,7 +1232,7 @@ window.__ModuleLoader__.load({
     function transportFailure(response, body) {
       const status = response && typeof response.status === 'number' ? response.status : 0;
       const message = body?.error?.message
-        || (status ? `Persistent control failed (HTTP ${status})` : 'Persistent control request failed');
+        || (status ? `LongTurn control failed (HTTP ${status})` : 'LongTurn control request failed');
       return { ok: false, error: { message } };
     }
 
@@ -1270,7 +1302,7 @@ window.__ModuleLoader__.load({
     }
 
     function useHostPersistentMode(sessionId, useProjection) {
-      const projection = useProjection('persistentMode');
+      const projection = useProjection('longTurn');
       const [, setVersion] = useState(0);
       useEffect(() => subscribeHostMode((changed) => {
         if (changed === sessionId) setVersion(value => value + 1);
@@ -1293,7 +1325,7 @@ window.__ModuleLoader__.load({
         try {
           listener();
         } catch {
-          // A subscriber failure must never break a Persistent action.
+          // A subscriber failure must never break a LongTurn action.
         }
       }
     }
@@ -1423,6 +1455,7 @@ window.__ModuleLoader__.load({
     function readGoalRounds(goal) {
       if (goal === undefined || goal === null || typeof goal !== 'object') return null;
       const nested = goal.goal !== null && typeof goal.goal === 'object' ? goal.goal : goal;
+      if (goal.phase === 'complete' || nested.phase === 'complete') return null;
       const used = typeof goal.roundsStarted === 'number' ? goal.roundsStarted : nested.roundsStarted;
       const limit = typeof nested.maxGoalRounds === 'number' ? nested.maxGoalRounds : goal.maxGoalRounds;
       if (!Number.isFinite(used) || !Number.isFinite(limit)) return null;
@@ -1459,11 +1492,11 @@ window.__ModuleLoader__.load({
     }
 
     function normalizeBudget(value) {
-      return BUDGETS.includes(value) ? value : DEFAULT_BUDGET;
+      return value === 'auto' || BUDGETS.includes(value) ? value : DEFAULT_BUDGET;
     }
 
     function enableCommandFor(budget) {
-      return `/persistent on ${normalizeBudget(budget)}`;
+      return `/longturn on ${normalizeBudget(budget)}`;
     }
 
     function PersistentSummary(props) {
@@ -2020,7 +2053,10 @@ window.__ModuleLoader__.load({
       const shownRaw = projectionNeedsSync ? currentBudget.index : draftRaw;
       const shownIndex = Math.round(shownRaw);
       const shownIsCustom = projectionNeedsSync ? currentBudget.isCustom : isCustom;
-      const statusText = !active ? strings.off : (paused ? strings.paused : mode?.resting ? strings.resting : strings.on);
+      const statusText = !active ? strings.off : (paused ? strings.paused : mode?.reviewing ? strings.reviewing
+        : mode?.resting ? strings.resting : strings.on);
+      const work = active ? mode.work : null;
+      const nextCheck = work?.next === 'tests' ? strings.testLabel : work?.next;
       const countdownText = running && deadlineAt !== null
         ? `${strings.timeLeft} ${formatCountdown(deadlineAt - now)}`
         : null;
@@ -2168,8 +2204,29 @@ window.__ModuleLoader__.load({
           lineHeight: '18px',
           overflowWrap: 'anywhere',
         },
-      }, paused ? (mode.pauseReason === 'repeated-reply' ? strings.repeatedHint : strings.pausedHint) : mode?.resting ? strings.restingHint
-        : active && rounds ? strings.runningHint : strings.description),
+      }, paused ? (mode.pauseReason === 'repeated-reply' ? strings.repeatedHint :
+        mode.pauseReason === 'no-progress' ? strings.idleHint :
+        mode.pauseReason === 'needs-review' ? strings.reviewHint :
+        mode.pauseReason === 'provider-unavailable' ? strings.unavailableHint : strings.pausedHint)
+        : mode?.retrying ? strings.retryHint : mode?.resting ? strings.restingHint
+        : work?.idle >= 2 ? strings.strategyHint
+        : mode?.rolling ? strings.rollingHint : active && rounds ? strings.runningHint : strings.description),
+      active && (work?.required || mode.textTools || work?.review === 'unavailable') ? h('div', {
+        className: 'longturn-checks',
+        role: 'status',
+        style: { display: 'grid', gap: '3px', minWidth: 0, fontSize: '12px', lineHeight: '18px', color: SECONDARY_LABEL },
+      },
+      h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+        work?.required ? h('strong', {
+          style: { fontWeight: 500, color: PRIMARY_LABEL, fontVariantNumeric: 'tabular-nums' },
+        }, strings.checked + ' ' + work.passed + '/' + work.required) : null,
+        work?.required && work.tasks ? h('span', null, strings.awaiting(work.tasks)) : null,
+        mode.textTools ? h('span', null, strings.textMode) : null),
+      nextCheck ? h('div', {
+        className: 'longturn-next',
+        style: { overflowWrap: 'anywhere', overflow: 'auto', maxHeight: '54px' },
+      }, (strings.checkState[work.state] || strings.checkState.pending) + ' #' + work.id + ' · ' + nextCheck) : null,
+      work?.review === 'unavailable' ? h('span', null, strings.failedReview) : null) : null,
       h('div', {
         className: 'dsh-persistent-budget',
         style: {
@@ -2201,6 +2258,19 @@ window.__ModuleLoader__.load({
           lineHeight: '18px',
         },
       }, strings.budget),
+      h('button', {
+        type: 'button', className: 'longturn-renew', disabled,
+        'aria-pressed': !!mode?.rolling,
+        title: strings.rollingHint,
+        onClick: () => runControlAction(() => active
+          ? updatePersistentBudget(mode.rolling ? '24h' : 'auto')
+          : setPersistent(true, 'auto'), {}),
+        style: {
+          ...actionButtonStyle, padding: '2px 9px', minHeight: '24px', borderRadius: '12px',
+          color: mode?.rolling ? 'var(--dsw-alias-brand-primary, #6366f1)' : SECONDARY_LABEL,
+          background: mode?.rolling ? 'var(--dsw-alias-bg-layer2, rgba(99,102,241,.09))' : 'transparent',
+        },
+      }, mode?.rolling ? strings.fixed : strings.auto),
       h('span', {
         className: 'dsh-persistent-budget-value',
         style: {
@@ -2348,7 +2418,7 @@ window.__ModuleLoader__.load({
           },
           style: actionButtonStyle,
         }, actionLabel),
-        !paused && mode.resting ? h('button', {
+        !paused && mode.resting && !mode.retrying ? h('button', {
           type: 'button', className: 'dsh-persistent-wake', disabled,
           onClick: () => runControlAction(() => wakePersistent(), {}),
           style: actionButtonStyle,
@@ -2356,7 +2426,17 @@ window.__ModuleLoader__.load({
         !paused && mode.resting ? h('div', {
           className: 'dsh-persistent-resting',
           style: { flexBasis: '100%', overflowWrap: 'anywhere', color: SECONDARY_LABEL, fontSize: '12px', lineHeight: '18px' },
-        }, mode.resting.reason, ' · ', formatCountdown(mode.resting.until - now)) : null)
+        },
+        mode.retrying ? strings.retryLabel(mode.retrying) : mode.resting.reason, ' · ', formatCountdown(mode.resting.until - now),
+        !mode.retrying && mode.monitor?.resultReady ? h('div', {
+          style: { color: PRIMARY_LABEL, fontWeight: 500 },
+        }, strings.delivered) : null,
+        !mode.retrying && mode.monitor?.lastStatus ? h('div', {
+          className: 'longturn-last', style: { maxHeight: '36px', overflow: 'auto' },
+        }, strings.lastStatus + ' · ' + mode.monitor.lastStatus) : null,
+        !mode.retrying && mode.monitor?.stopWhen ? h('div', {
+          className: 'longturn-stop', style: { maxHeight: '54px', overflow: 'auto' },
+        }, strings.stopWhen + ' · ' + mode.monitor.stopWhen) : null) : null)
         : null,
       pending
         ? h('p', {
@@ -2438,7 +2518,7 @@ window.__ModuleLoader__.load({
         hostContext = ctx;
         hostModeSyncStopped = false;
         if (typeof ctx.effect === 'function') {
-          ctx.effect(() => () => stopHostModeSync(), 'dsh-persistent-mode: runtime state and reminder sync');
+          ctx.effect(() => () => stopHostModeSync(), 'dsh-longturn: runtime state and reminder sync');
         }
         ctx.slots.inject(SLOT_OPTIONS, () => ctx.slots.register({
           name: SLOT_OPTIONS,
@@ -2455,10 +2535,10 @@ window.__ModuleLoader__.load({
           key: PANE_KEY,
           inject: (sessionId) => ({
             setPersistent: (enabled, budget) => togglePersistent(ctx, sessionId, enabled, budget),
-            wakePersistent: () => executePersistentCommand(ctx, sessionId, '/persistent wake'),
+            wakePersistent: () => executePersistentCommand(ctx, sessionId, '/longturn wake'),
             pausePersistent: () => executePersistentCommand(ctx, sessionId, PAUSE_COMMAND),
             resumePersistent: () => executePersistentCommand(ctx, sessionId, RESUME_COMMAND),
-            updatePersistentBudget: (duration) => executePersistentCommand(ctx, sessionId, '/persistent budget ' + duration),
+            updatePersistentBudget: (duration) => executePersistentCommand(ctx, sessionId, '/longturn budget ' + duration),
           }),
         }, PersistentPane));
         ctx.slots.inject(SLOT_SHELL_OVERLAY, () => ctx.slots.register({

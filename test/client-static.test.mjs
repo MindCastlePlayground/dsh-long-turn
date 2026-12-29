@@ -301,7 +301,7 @@ function setupToggle({
   if (locale) ctx.locale = { getSnapshot: () => ({ active: locale }) };
   if (fetchImpl) ctx.fetch = fetchImpl;
   client.apply(ctx);
-  const pane = recording.get('conversation.input.model.pane', 'persistent-mode');
+  const pane = recording.get('conversation.input.model.pane', 'longturn');
   assert.ok(pane, 'persistent-mode pane was not registered');
   assert.equal(typeof pane.options.inject, 'function');
   const injected = pane.options.inject(SESSION_ID);
@@ -473,10 +473,10 @@ function setupComponents({ locale = 'zh', includeLocale = true, fetch: fetchImpl
   client.apply(ctx);
   return {
     mount,
-    Summary: recording.get('conversation.input.model.options', 'persistent-mode').component,
-    Pane: recording.get('conversation.input.model.pane', 'persistent-mode').component,
-    InputBadge: recording.get('conversation.input.right', 'persistent-input-badge').component,
-    ReminderOverlay: recording.get('shell.overlay', 'persistent-reminder').component,
+    Summary: recording.get('conversation.input.model.options', 'longturn').component,
+    Pane: recording.get('conversation.input.model.pane', 'longturn').component,
+    InputBadge: recording.get('conversation.input.right', 'longturn-input-badge').component,
+    ReminderOverlay: recording.get('shell.overlay', 'longturn-reminder').component,
     recording,
   };
 }
@@ -516,7 +516,7 @@ function createFakeComposerCard() {
 test('client.js is a ModuleLoader bundle that only requires react', () => {
   const source = readClientSource();
   assert.match(source, /window\.__ModuleLoader__\.load\s*\(\s*\{/);
-  assert.match(source, /id\s*:\s*['"]dsh-persistent-mode['"]/);
+  assert.match(source, /id\s*:\s*['"]dsh-longturn['"]/);
   assert.match(source, /factory\s*\(\s*require\s*\)/);
   const required = [...source.matchAll(/\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g)]
     .map((match) => match[1]);
@@ -543,14 +543,14 @@ test('client.js contains the required slot wiring, controls, state, and commands
     'PersistentReminderOverlay',
     'PERSISTENT_INPUT_CSS',
     'PERSISTENT_REMINDER_CSS',
-    'persistent-mode',
-    'persistentMode',
+    'longturn',
+    'longTurn',
     'useProjection',
-    '/persistent on',
-    '/persistent off',
-    '/persistent pause',
-    '/persistent resume',
-    '/persistent budget ',
+    '/longturn on',
+    '/longturn off',
+    '/longturn pause',
+    '/longturn resume',
+    '/longturn budget ',
     'updatePersistentBudget',
     'BUDGET_OPTIONS',
     'SNAP_DELAY_MS',
@@ -600,7 +600,7 @@ test('client.js contains the required slot wiring, controls, state, and commands
     'dsh-persistent-reminder-text',
     'dsh-pm-reminder-in',
     'dsh-pm-reminder-out',
-    'persistent-reminder',
+    'longturn-reminder',
     'dsh-pm-inf-draw',
     'dsh-pm-inf-color',
     'pathLength',
@@ -619,7 +619,7 @@ test('client.js contains the required slot wiring, controls, state, and commands
   assert.match(source, /role\s*:\s*['"]menuitem['"]/);
   assert.match(source, /order\s*:\s*20/);
   assert.doesNotMatch(source, /directory\.select|reasoningEffort|modelDirectories/);
-  assert.match(source, /persistentMode[\s\S]*permissions|permissions[\s\S]*persistentMode/);
+  assert.match(source, /longTurn[\s\S]*permissions|permissions[\s\S]*longTurn/);
 });
 
 test('slider CSS exports ten distinct themes, nine unique active animations, and a static Off', () => {
@@ -976,7 +976,7 @@ test('persistent input CSS keeps the ring and transparent SVG badge scoped with 
 test('factory exports services and apply registers model-menu, input-right badge, and pane slots', () => {
   const { React } = createTestReact();
   const { definition, client } = loadClient(React);
-  assert.equal(definition.id, 'dsh-persistent-mode');
+  assert.equal(definition.id, 'dsh-longturn');
   assert.deepEqual([...client.inject], ['slots', 'remote', 'remote.commands', 'sessions']);
   assert.equal(typeof client.apply, 'function');
 
@@ -999,30 +999,30 @@ test('factory exports services and apply registers model-menu, input-right badge
     'shell.overlay',
   ]);
   assert.equal(recording.registrations.length, 4);
-  const summary = recording.get('conversation.input.model.options', 'persistent-mode');
+  const summary = recording.get('conversation.input.model.options', 'longturn');
   assert.equal(summary.options.name, 'conversation.input.model.options');
-  assert.equal(summary.options.id, 'persistent-mode');
+  assert.equal(summary.options.id, 'longturn');
   assert.equal(summary.options.order, 20);
   assert.equal(typeof summary.component, 'function');
-  const pane = recording.get('conversation.input.model.pane', 'persistent-mode');
+  const pane = recording.get('conversation.input.model.pane', 'longturn');
   assert.equal(pane.options.name, 'conversation.input.model.pane');
-  assert.equal(pane.options.key, 'persistent-mode');
+  assert.equal(pane.options.key, 'longturn');
   assert.equal(typeof pane.options.inject, 'function');
   assert.equal(typeof pane.component, 'function');
-  const badge = recording.get('conversation.input.right', 'persistent-input-badge');
+  const badge = recording.get('conversation.input.right', 'longturn-input-badge');
   assert.ok(badge, 'persistent input badge registration is missing');
   assert.equal(badge.options.name, 'conversation.input.right');
-  assert.equal(badge.options.id, 'persistent-input-badge');
+  assert.equal(badge.options.id, 'longturn-input-badge');
   assert.equal(badge.options.order, 20);
   assert.equal(typeof badge.component, 'function');
   assert.equal(typeof client.PERSISTENT_INPUT_CSS, 'string');
   assert.ok(client.PERSISTENT_INPUT_CSS.includes('@keyframes dsh-pm-input-mint-drift'));
 
-  const reminder = recording.get('shell.overlay', 'persistent-reminder');
+  const reminder = recording.get('shell.overlay', 'longturn-reminder');
   assert.ok(reminder, 'persistent reminder overlay is missing');
   assert.deepEqual(reminder.options, {
     name: 'shell.overlay',
-    id: 'persistent-reminder',
+    id: 'longturn-reminder',
     order: 90,
   });
   assert.equal(typeof reminder.component, 'function');
@@ -1030,7 +1030,7 @@ test('factory exports services and apply registers model-menu, input-right badge
   assert.equal(client.MODE_REFRESH_MS, 1500);
 });
 
-test('summary returns null while the persistentMode projection is undefined', () => {
+test('summary returns null while the longTurn projection is undefined', () => {
   const { Summary, mount } = setupComponents();
   const view = mount(Summary);
   const opened = [];
@@ -1048,7 +1048,7 @@ test('summary returns null while the persistentMode projection is undefined', ()
   };
   const tree = view.render(props);
   assert.equal(tree, null);
-  assert.ok(projectionKeys.includes('persistentMode'));
+  assert.ok(projectionKeys.includes('longTurn'));
   assert.deepEqual(opened, []);
 });
 
@@ -1072,7 +1072,7 @@ test('summary renders the standard Off menuitem and opens the pane', () => {
   const button = findOne(tree, (node) => node.type === 'button', 'summary button');
   assert.equal(button.props.type, 'button');
   assert.equal(button.props.role, 'menuitem');
-  assert.equal(button.props['data-model-menu-pane'], 'persistent-mode');
+  assert.equal(button.props['data-model-menu-pane'], 'longturn');
   assert.equal(button.props.disabled, false);
   assert.equal(button.props.style.height, '34px');
   assert.equal(button.props.style.padding, '0 8px');
@@ -1081,11 +1081,11 @@ test('summary renders the standard Off menuitem and opens the pane', () => {
   assert.equal(button.props.style.lineHeight, '20px');
   assert.equal(button.props.style.background, 'transparent');
   assert.equal(button.props.style.borderRadius, 'var(--dsw-radius-md, 8px)');
-  assert.ok(projectionKeys.includes('persistentMode'));
+  assert.ok(projectionKeys.includes('longTurn'));
   const label = findClass(button, 'dsh-persistent-summary-label');
   const state = findClass(button, 'dsh-persistent-summary-state');
   const chevron = findClass(button, 'dsh-persistent-summary-chevron');
-  assert.equal(textOf(label), 'Persistent 模式');
+  assert.equal(textOf(label), '续航');
   assert.equal(label.props.style.flex, '1');
   assert.equal(textOf(state), '关');
   assert.equal(state.props.style.color, 'var(--dsw-alias-label-tertiary, #9ca3af)');
@@ -1093,12 +1093,12 @@ test('summary renders the standard Off menuitem and opens the pane', () => {
   assert.equal(chevron.props['aria-hidden'], true);
   assert.equal(chevron.props.style.fontSize, '12px');
   assert.equal(chevron.props.style.color, 'var(--dsw-alias-label-tertiary, #9ca3af)');
-  assert.equal(button.props['aria-label'], 'Persistent 模式 关');
-  assert.equal(textOf(button), 'Persistent 模式关›');
+  assert.equal(button.props['aria-label'], '续航 关');
+  assert.equal(textOf(button), '续航关›');
   assert.doesNotMatch(textOf(button), /∞/);
   assert.equal(findAll(button, (node) => node.props?.className === 'dsh-persistent-status-dot').length, 0);
   button.props.onClick();
-  assert.deepEqual(opened, [{ key: 'persistent-mode', title: 'Persistent 模式' }]);
+  assert.deepEqual(opened, [{ key: 'longturn', title: '续航' }]);
 });
 
 test('summary stays hidden for a malformed projection without an active boolean', () => {
@@ -1122,7 +1122,7 @@ test('summary shows On and Paused with tertiary values, chevron, and proper lock
     sessionId: SESSION_ID,
     locked: false,
     useProjection: (key) => {
-      assert.equal(key, 'persistentMode');
+      assert.equal(key, 'longTurn');
       return { active: true, paused: false };
     },
     openPane() {},
@@ -1130,7 +1130,7 @@ test('summary shows On and Paused with tertiary values, chevron, and proper lock
   let button = findOne(tree, (node) => node.type === 'button', 'summary button');
   assert.equal(textOf(findClass(button, 'dsh-persistent-summary-state')), '已开启');
   assert.equal(findClass(button, 'dsh-persistent-summary-state').props.style.color, 'var(--dsw-alias-label-tertiary, #9ca3af)');
-  assert.equal(button.props['aria-label'], 'Persistent 模式 已开启');
+  assert.equal(button.props['aria-label'], '续航 已开启');
   assert.equal(textOf(findClass(button, 'dsh-persistent-summary-chevron')), '›');
 
   tree = view.render({
@@ -1142,7 +1142,7 @@ test('summary shows On and Paused with tertiary values, chevron, and proper lock
   button = findOne(tree, (node) => node.type === 'button', 'summary button');
   assert.equal(textOf(findClass(button, 'dsh-persistent-summary-state')), '已暂停');
   assert.equal(findClass(button, 'dsh-persistent-summary-state').props.style.color, 'var(--dsw-alias-label-tertiary, #9ca3af)');
-  assert.equal(button.props['aria-label'], 'Persistent 模式 已暂停');
+  assert.equal(button.props['aria-label'], '续航 已暂停');
 
   tree = view.render({
     sessionId: SESSION_ID,
@@ -1165,11 +1165,11 @@ test('summary localizes its standard metatype label and pane title in English', 
     openPane: (pane) => opened.push(pane),
   });
   const button = findOne(tree, (node) => node.type === 'button', 'summary button');
-  assert.equal(textOf(findClass(button, 'dsh-persistent-summary-label')), 'Persistent mode');
+  assert.equal(textOf(findClass(button, 'dsh-persistent-summary-label')), 'LongTurn');
   assert.equal(textOf(findClass(button, 'dsh-persistent-summary-state')), 'Off');
-  assert.equal(button.props['aria-label'], 'Persistent mode Off');
+  assert.equal(button.props['aria-label'], 'LongTurn Off');
   button.props.onClick();
-  assert.deepEqual(opened, [{ key: 'persistent-mode', title: 'Persistent mode' }]);
+  assert.deepEqual(opened, [{ key: 'longturn', title: 'LongTurn' }]);
 });
 
 test('pane renders standard Off row, budget slider, description, and permissions without old controls', () => {
@@ -1185,7 +1185,7 @@ test('pane renders standard Off row, budget slider, description, and permissions
     pausePersistent: async () => ({ ok: true }),
     resumePersistent: async () => ({ ok: true }),
     useProjection(key) {
-      if (key === 'persistentMode') return makeInactiveMode();
+      if (key === 'longTurn') return makeInactiveMode();
       if (key === 'permissions') return { currentValue: 'workspace-write' };
       return undefined;
     },
@@ -1193,7 +1193,7 @@ test('pane renders standard Off row, budget slider, description, and permissions
   const tree = view.render(props);
   const text = textOf(tree);
   assert.ok(!text.includes('∞'));
-  assert.equal(textOf(findClass(tree, 'dsh-persistent-title')), 'Persistent 模式');
+  assert.equal(textOf(findClass(tree, 'dsh-persistent-title')), '续航');
   assert.equal(textOf(findClass(tree, 'dsh-persistent-status-label')), '关');
   assert.equal(findClass(tree, 'dsh-persistent-status-label').props.style.color, 'var(--dsw-alias-label-tertiary, #9ca3af)');
   assert.ok(text.includes('拖动滑块设置时限，下一条消息将成为持续目标。沿用当前模型和推理档位，自动续跑会增加用量。'));
@@ -1228,7 +1228,7 @@ test('pane renders standard Off row, budget slider, description, and permissions
   assert.equal(ticks[1].props.style.color, 'var(--dsw-alias-label-tertiary, #9ca3af)');
 });
 
-test('pane stays unavailable while the persistentMode projection is missing or malformed', () => {
+test('pane stays unavailable while the longTurn projection is missing or malformed', () => {
   const { Pane, mount } = setupComponents();
   for (const entry of [
     { label: 'undefined', mode: undefined },
@@ -1248,7 +1248,7 @@ test('pane stays unavailable while the persistentMode projection is missing or m
         return { ok: true };
       },
       useProjection(key) {
-        if (key === 'persistentMode') return entry.mode;
+        if (key === 'longTurn') return entry.mode;
         if (key === 'permissions') return { currentValue: 'read-only' };
         return undefined;
       },
@@ -1276,7 +1276,7 @@ test('pane becomes operable with an Off slider once the projection explicitly ar
     pausePersistent: async () => ({ ok: true }),
     resumePersistent: async () => ({ ok: true }),
     useProjection(key) {
-      if (key === 'persistentMode') return mode;
+      if (key === 'longTurn') return mode;
       if (key === 'permissions') return { currentValue: 'read-only' };
       return undefined;
     },
@@ -1304,7 +1304,7 @@ test('pane shows On and disables slider and actions when locked with unknown per
     pausePersistent: async () => ({ ok: true }),
     resumePersistent: async () => ({ ok: true }),
     useProjection(key) {
-      if (key === 'persistentMode') return makeActiveMode();
+      if (key === 'longTurn') return makeActiveMode();
       if (key === 'permissions') return undefined;
       return undefined;
     },
@@ -1395,7 +1395,7 @@ test('pane disables the slider while a budget commit is pending and stays open a
     pendingSlider.props.onChange({ target: { value: '2' } });
     findClass(view.render(props), 'dsh-persistent-budget-slider').props.onPointerUp();
     assert.deepEqual(requested, [[true, '30m']]);
-    assert.ok(textOf(tree).includes('正在更新 Persistent 模式…'));
+    assert.ok(textOf(tree).includes('正在更新 续航…'));
     resolveRequest({ ok: true });
     await flushAsync();
     assert.deepEqual(dismissed, []);
@@ -1497,7 +1497,7 @@ test('enabling works without a reasoning catalog and leaves the selection untouc
   for (const includeModelDirectories of [true, false]) {
     const h = setupToggle({ includeModelDirectories });
     assert.deepEqual(await h.setPersistent(true), { ok: true });
-    assert.deepEqual(h.executeCalls, [[SESSION_ID, '/persistent on 24h', []]]);
+    assert.deepEqual(h.executeCalls, [[SESSION_ID, '/longturn on 24h', []]]);
     assert.deepEqual(h.directoryForCalls, []);
     assert.deepEqual(h.selectCalls, []);
   }
@@ -1519,14 +1519,14 @@ test('enabling does not execute the command for an unknown or malformed command'
   assert.equal(harness.selectCalls.length, 0);
 });
 
-test('disabling directly executes /persistent off without touching the model directory', async () => {
+test('disabling directly executes /longturn off without touching the model directory', async () => {
   const harness = setupToggle({ includeModelDirectories: false });
   const result = await harness.setPersistent(false);
   assert.deepEqual(result, { ok: true });
   assert.deepEqual(harness.directoryForCalls, []);
   assert.equal(harness.selectCalls.length, 0);
   assert.equal(harness.executeCalls.length, 1);
-  assert.deepEqual(harness.executeCalls[0], [SESSION_ID, '/persistent off', []]);
+  assert.deepEqual(harness.executeCalls[0], [SESSION_ID, '/longturn off', []]);
 });
 
 test('disabling surfaces a command error result', async () => {
@@ -1535,7 +1535,7 @@ test('disabling surfaces a command error result', async () => {
   });
   const result = await harness.setPersistent(false);
   assert.deepEqual(result, { ok: false, error: 'nothing to stop' });
-  assert.deepEqual(harness.executeCalls[0], [SESSION_ID, '/persistent off', []]);
+  assert.deepEqual(harness.executeCalls[0], [SESSION_ID, '/longturn off', []]);
 });
 
 test('disabling surfaces command admission failures', async () => {
@@ -1583,7 +1583,7 @@ function makePaneProps({
     resumePersistent,
     updatePersistentBudget,
     useProjection(key) {
-      if (key === 'persistentMode') return mode;
+      if (key === 'longTurn') return mode;
       if (key === 'permissions') return permissions;
       if (key === 'goal') return goal;
       return undefined;
@@ -1598,18 +1598,18 @@ test('injected setPersistent sends the selected duration for every budget option
     assert.deepEqual(result, { ok: true });
     assert.equal(harness.selectCalls.length, 0);
     assert.equal(harness.executeCalls.length, 1);
-    assert.deepEqual(harness.executeCalls[0], [SESSION_ID, `/persistent on ${budget}`, []]);
+    assert.deepEqual(harness.executeCalls[0], [SESSION_ID, `/longturn on ${budget}`, []]);
   }
 });
 
-test('injected updatePersistentBudget sends /persistent budget with the selected token', async () => {
+test('injected updatePersistentBudget sends /longturn budget with the selected token', async () => {
   for (const budget of ['30m', '1h', '2h', '4h', '8h', '12h', '24h', '3d', '7d']) {
     const harness = setupToggle();
     const result = await harness.updatePersistentBudget(budget);
     assert.deepEqual(result, { ok: true });
     assert.equal(harness.selectCalls.length, 0);
     assert.equal(harness.executeCalls.length, 1);
-    assert.deepEqual(harness.executeCalls[0], [SESSION_ID, `/persistent budget ${budget}`, []]);
+    assert.deepEqual(harness.executeCalls[0], [SESSION_ID, `/longturn budget ${budget}`, []]);
   }
 });
 
@@ -1621,8 +1621,8 @@ test('injected pause and resume actions execute their slash commands', async () 
   assert.deepEqual(resumed, { ok: true });
   assert.equal(harness.selectCalls.length, 0);
   assert.deepEqual(harness.executeCalls, [
-    [SESSION_ID, '/persistent pause', []],
-    [SESSION_ID, '/persistent resume', []],
+    [SESSION_ID, '/longturn pause', []],
+    [SESSION_ID, '/longturn resume', []],
   ]);
 });
 
@@ -1753,6 +1753,8 @@ test('pane shows rounds from the real goal projection shape and omits unavailabl
 
   tree = view.render(makePaneProps({ mode, goal: null }));
   assert.equal(findAll(tree, (node) => node.props?.className === 'dsh-persistent-rounds').length, 0);
+  tree = view.render(makePaneProps({ mode, goal: { goal: { phase: 'complete', maxGoalRounds: 8 }, roundsStarted: 4 } }));
+  assert.equal(findAll(tree, (node) => node.props?.className === 'dsh-persistent-rounds').length, 0);
 
   tree = view.render(makePaneProps({
     mode: makeInactiveMode(),
@@ -1813,7 +1815,7 @@ test('fine-grained pointer drag previews raw values, visually snaps only after 1
     assert.equal(ticks[1].props.style.fontWeight, 600);
     assert.equal(ticks[0].props.style.fontWeight, 400);
     assert.equal(calls.length, 0);
-    assert.equal(textOf(tree).includes('正在更新 Persistent 模式…'), false);
+    assert.equal(textOf(tree).includes('正在更新 续航…'), false);
 
     slider.props.onInput({ target: { value: '2.6' } });
     tree = view.render(props);
@@ -1860,7 +1862,7 @@ test('fine-grained pointer drag previews raw values, visually snaps only after 1
     assert.equal(slider.props.disabled, false);
     assert.equal(calls.length, 0);
     assert.equal(clock.timeoutCount(), 0);
-    assert.equal(textOf(view.render(props)).includes('正在更新 Persistent 模式…'), false);
+    assert.equal(textOf(view.render(props)).includes('正在更新 续航…'), false);
 
     slider.props.onChange({ target: { value: '4.1' } });
     tree = view.render(props);
@@ -1898,7 +1900,7 @@ test('fine-grained pointer drag previews raw values, visually snaps only after 1
     assert.equal(slider.props.disabled, false);
     assert.equal(calls.length, 0);
     assert.equal(clock.timeoutCount(), 0);
-    assert.equal(textOf(tree).includes('正在更新 Persistent 模式…'), false);
+    assert.equal(textOf(tree).includes('正在更新 续航…'), false);
 
     slider.props.onPointerUp();
     assert.deepEqual(calls, [[true, '8h']]);
@@ -2046,7 +2048,7 @@ test('pane disables slider and Pause when locked and blocks duplicate actions wh
   assert.equal(findClass(tree, 'dsh-persistent-budget-slider').props.disabled, true);
   pendingPause.props.onClick();
   assert.equal(calls.length, 1);
-  assert.ok(textOf(tree).includes('正在更新 Persistent 模式…'));
+  assert.ok(textOf(tree).includes('正在更新 续航…'));
   resolvePause({ ok: true });
   await flushAsync();
   tree = view.render(pendingProps);
@@ -2122,7 +2124,7 @@ test('English locale localizes status, budget, actions, and descriptions', () =>
     },
   }));
   let text = textOf(tree);
-  assert.equal(textOf(findClass(tree, 'dsh-persistent-title')), 'Persistent mode');
+  assert.equal(textOf(findClass(tree, 'dsh-persistent-title')), 'LongTurn');
   assert.equal(textOf(findClass(tree, 'dsh-persistent-status-label')), 'On');
   assert.ok(text.includes('Send an update to steer the task. Adjust the slider to change the remaining time.'));
   assert.ok(text.includes('Budget'));
@@ -2132,8 +2134,8 @@ test('English locale localizes status, budget, actions, and descriptions', () =>
   assert.equal(slider.props['aria-valuetext'], '24h');
   assert.equal(slider.props.value, 7);
   assert.ok(text.includes('Rounds 2/8'));
-  assert.ok(text.includes('Current permissions: read-only · Persistent does not change permissions or approval settings'));
-  assert.equal(findClass(tree, 'dsh-persistent-pause').props['aria-label'], 'Pause Persistent mode');
+  assert.ok(text.includes('Current permissions: read-only · LongTurn does not change permissions or approval settings'));
+  assert.equal(findClass(tree, 'dsh-persistent-pause').props['aria-label'], 'Pause LongTurn');
   assert.equal(textOf(findClass(tree, 'dsh-persistent-pause')), 'Pause');
   assert.equal(findAll(tree, (node) => node.props?.role === 'switch' || node.props?.role === 'radio').length, 0);
 
@@ -2145,7 +2147,7 @@ test('English locale localizes status, budget, actions, and descriptions', () =>
   assert.equal(textOf(findClass(tree, 'dsh-persistent-status-label')), 'Paused');
   assert.equal(textOf(findClass(tree, 'dsh-persistent-budget-value')), '45m');
   assert.equal(findClass(tree, 'dsh-persistent-budget-slider').props['aria-valuetext'], '45m');
-  assert.equal(findClass(tree, 'dsh-persistent-resume').props['aria-label'], 'Resume Persistent mode');
+  assert.equal(findClass(tree, 'dsh-persistent-resume').props['aria-label'], 'Resume LongTurn');
   assert.equal(textOf(findClass(tree, 'dsh-persistent-resume')), 'Resume');
 });
 
@@ -2881,7 +2883,7 @@ test('continuing movement before 180ms cancels and resets the visual snap deadli
   }
 });
 
-test('input badge renders nothing for missing, malformed, or inactive persistentMode', () => {
+test('input badge renders nothing for missing, malformed, or inactive longTurn', () => {
   for (const mode of [undefined, null, makeInactiveMode(), { active: 'true', paused: false }]) {
     const { InputBadge, mount } = setupComponents();
     const view = mount(InputBadge);
@@ -2890,11 +2892,11 @@ test('input badge renders nothing for missing, malformed, or inactive persistent
       sessionId: SESSION_ID,
       useProjection(key) {
         keys.push(key);
-        return key === 'persistentMode' ? mode : undefined;
+        return key === 'longTurn' ? mode : undefined;
       },
     });
     assert.equal(tree, null);
-    assert.deepEqual(keys, ['persistentMode']);
+    assert.deepEqual(keys, ['longTurn']);
   }
 });
 
@@ -2920,10 +2922,10 @@ test('active input badge renders a transparent tier-colored infinity SVG with lo
       sessionId: SESSION_ID,
       useProjection(key) {
         keys.push(key);
-        return key === 'persistentMode' ? makeActiveMode({ budgetMs: ms }) : undefined;
+        return key === 'longTurn' ? makeActiveMode({ budgetMs: ms }) : undefined;
       },
     });
-    assert.deepEqual(keys, ['persistentMode']);
+    assert.deepEqual(keys, ['longTurn']);
     const style = findClass(tree, 'dsh-persistent-input-styles');
     assert.equal(style.type, 'style');
     assert.equal(textOf(style), css);
@@ -2933,7 +2935,7 @@ test('active input badge renders a transparent tier-colored infinity SVG with lo
     assert.equal(badge.props['data-paused'], 'false');
     assert.equal(badge.props.role, 'img');
     assert.equal(badge.props.ref && typeof badge.props.ref, 'object');
-    const zhLabel = `Persistent 模式 已开启 · 预算 ${zh}`;
+    const zhLabel = `续航 已开启 · 预算 ${zh}`;
     assert.equal(badge.props['aria-label'], zhLabel);
     assert.equal(badge.props.title, zhLabel);
     assert.equal(badge.children.length, 1);
@@ -2974,8 +2976,8 @@ test('active input badge renders a transparent tier-colored infinity SVG with lo
     });
     const englishBadge = findClass(englishTree, 'dsh-persistent-corner-badge');
     assert.equal(englishBadge.props['data-level'], String(tier));
-    assert.equal(englishBadge.props['aria-label'], `Persistent mode On · Budget ${en}`);
-    assert.equal(englishBadge.props.title, `Persistent mode On · Budget ${en}`);
+    assert.equal(englishBadge.props['aria-label'], `LongTurn On · Budget ${en}`);
+    assert.equal(englishBadge.props.title, `LongTurn On · Budget ${en}`);
     const englishPath = findClass(englishTree, 'dsh-persistent-infinity-path');
     assert.equal(englishPath.type, 'path');
     assert.equal(englishPath.props.d, lucideInfinityPath);
@@ -2993,8 +2995,8 @@ test('input badge maps custom budgets to nearest tier, describes actual duration
   let badge = findClass(tree, 'dsh-persistent-corner-badge');
   assert.equal(badge.props['data-level'], '1');
   assert.equal(badge.props['data-paused'], 'true');
-  assert.equal(badge.props['aria-label'], 'Persistent 模式 已暂停 · 预算 45m');
-  assert.equal(badge.props.title, 'Persistent 模式 已暂停 · 预算 45m');
+  assert.equal(badge.props['aria-label'], '续航 已暂停 · 预算 45m');
+  assert.equal(badge.props.title, '续航 已暂停 · 预算 45m');
   assert.ok(findClass(tree, 'dsh-persistent-input-styles'));
 
   components = setupComponents({ locale: 'en-US' });
@@ -3006,8 +3008,8 @@ test('input badge maps custom budgets to nearest tier, describes actual duration
   badge = findClass(tree, 'dsh-persistent-corner-badge');
   assert.equal(badge.props['data-level'], '1');
   assert.equal(badge.props['data-paused'], 'false');
-  assert.equal(badge.props['aria-label'], 'Persistent mode On · Budget 45m');
-  assert.equal(badge.props.title, 'Persistent mode On · Budget 45m');
+  assert.equal(badge.props['aria-label'], 'LongTurn On · Budget 45m');
+  assert.equal(badge.props.title, 'LongTurn On · Budget 45m');
 
   components = setupComponents({ locale: 'zh-CN' });
   view = components.mount(components.InputBadge);
@@ -3017,7 +3019,7 @@ test('input badge maps custom budgets to nearest tier, describes actual duration
   });
   badge = findClass(tree, 'dsh-persistent-corner-badge');
   assert.equal(badge.props['data-level'], '7');
-  assert.equal(badge.props['aria-label'], 'Persistent 模式 已开启 · 预算 24h');
+  assert.equal(badge.props['aria-label'], '续航 已开启 · 预算 24h');
 });
 
 test('input badge effect marks the closest composer card and updates and cleans tier and paused attributes', () => {
@@ -3033,7 +3035,7 @@ test('input badge effect marks the closest composer card and updates and cleans 
   };
   const propsFor = (mode) => ({
     sessionId: SESSION_ID,
-    useProjection: (key) => (key === 'persistentMode' ? mode : undefined),
+    useProjection: (key) => (key === 'longTurn' ? mode : undefined),
   });
 
   let tree = view.render(propsFor(makeActiveMode({ budgetMs: 2 * 60 * 60 * 1000 })));
@@ -3141,17 +3143,17 @@ test('a successful budget action fades a concise status reminder and auto-dismis
     assert.equal(live.props.role, 'status');
     assert.equal(live.props['aria-live'], 'polite');
     assert.equal(live.props['aria-atomic'], 'true');
-    assert.equal(textOf(live), 'Persistent 已开启 · 预算 2h');
+    assert.equal(textOf(live), '续航已开启 · 预算 2h');
     assert.equal(textOf(findClass(tree, 'dsh-persistent-reminder-icon')), '∞');
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-reminder-text')), 'Persistent 已开启 · 预算 2h');
-    assert.ok(!textOf(paneTree).includes('Persistent 已开启 · 预算 2h'));
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-reminder-text')), '续航已开启 · 预算 2h');
+    assert.ok(!textOf(paneTree).includes('续航已开启 · 预算 2h'));
     assert.deepEqual(clock.timeoutDelays(), [2800]);
     assert.equal(clock.timeoutCount(), 1);
 
     clock.tick(2799);
     await flushAsync();
     tree = overlayView.render();
-    assert.equal(findClass(tree, 'dsh-persistent-reminder-text').children[0], 'Persistent 已开启 · 预算 2h');
+    assert.equal(findClass(tree, 'dsh-persistent-reminder-text').children[0], '续航已开启 · 预算 2h');
     clock.tick(1);
     await flushAsync();
     const cleared = overlayView.render();
@@ -3183,7 +3185,7 @@ test('every budget tier gets a concise reminder in the matching tier accent, inc
       const option = ['30m', '1h', '2h', '4h', '8h', '12h', '24h', '3d', '7d'][index - 1];
       assert.equal(findClass(reminderTree, 'dsh-persistent-reminder-layer').props['data-tier'], String(index));
       assert.equal(findClass(reminderTree, 'dsh-persistent-reminder-layer').props.style['--dsh-pm-reminder-accent'], accents[index]);
-      assert.equal(textOf(findClass(reminderTree, 'dsh-persistent-reminder-text')), `Persistent 已开启 · 预算 ${option}`);
+      assert.equal(textOf(findClass(reminderTree, 'dsh-persistent-reminder-text')), `续航已开启 · 预算 ${option}`);
       paneView.unmount();
       overlayView.unmount();
     }
@@ -3196,7 +3198,7 @@ test('every budget tier gets a concise reminder in the matching tier accent, inc
     await flushAsync();
     await flushAsync();
     const reminderTree = overlayView.render();
-    assert.equal(textOf(findClass(reminderTree, 'dsh-persistent-reminder-text')), 'Persistent on · Budget 8h');
+    assert.equal(textOf(findClass(reminderTree, 'dsh-persistent-reminder-text')), 'LongTurn on · Budget 8h');
     assert.equal(findClass(reminderTree, 'dsh-persistent-reminder-layer').props.style['--dsh-pm-reminder-accent'], '#c084fc');
     paneView.unmount();
     overlayView.unmount();
@@ -3252,7 +3254,7 @@ test('budget updates, pause, resume, and Off each show their own reminder', asyn
     await flushAsync();
     await flushAsync();
     reminder = overlayView.render();
-    assert.equal(textOf(findClass(reminder, 'dsh-persistent-reminder-text')), 'Persistent 已暂停');
+    assert.equal(textOf(findClass(reminder, 'dsh-persistent-reminder-text')), '续航已暂停');
     assert.equal(findClass(reminder, 'dsh-persistent-reminder-layer').props['data-tier'], '5');
     assert.equal(findClass(reminder, 'dsh-persistent-reminder-layer').props.style['--dsh-pm-reminder-accent'], '#c084fc');
 
@@ -3265,14 +3267,14 @@ test('budget updates, pause, resume, and Off each show their own reminder', asyn
     await flushAsync();
     await flushAsync();
     reminder = overlayView.render();
-    assert.equal(textOf(findClass(reminder, 'dsh-persistent-reminder-text')), 'Persistent 已继续');
+    assert.equal(textOf(findClass(reminder, 'dsh-persistent-reminder-text')), '续航已继续');
 
     tree = paneView.render(runningEight);
     findClass(tree, 'dsh-persistent-budget-slider').props.onChange({ target: { value: '0' } });
     await flushAsync();
     await flushAsync();
     reminder = overlayView.render();
-    assert.equal(textOf(findClass(reminder, 'dsh-persistent-reminder-text')), 'Persistent 已关闭');
+    assert.equal(textOf(findClass(reminder, 'dsh-persistent-reminder-text')), '续航已关闭');
     assert.equal(findClass(reminder, 'dsh-persistent-reminder-layer').props['data-tier'], '0');
     assert.equal(findClass(reminder, 'dsh-persistent-reminder-layer').props.style['--dsh-pm-reminder-accent'], '#94a3b8');
     assert.deepEqual(calls, [['budget', '8h'], ['pause'], ['resume'], ['set', false]]);
@@ -3305,7 +3307,7 @@ test('a new reminder restarts the fade cycle and the previous timer cannot dismi
     await flushAsync();
     reminder = overlayView.render();
     assert.equal(findClass(reminder, 'dsh-persistent-reminder-layer').props['data-tier'], '5');
-    assert.equal(textOf(findClass(reminder, 'dsh-persistent-reminder-text')), 'Persistent 已开启 · 预算 8h');
+    assert.equal(textOf(findClass(reminder, 'dsh-persistent-reminder-text')), '续航已开启 · 预算 8h');
     assert.equal(clock.timeoutCount(), 1);
     clock.tick(800);
     await flushAsync();
@@ -3422,11 +3424,11 @@ test('UI actions use the silent owner HTTP control route and never invoke logged
     assert.deepEqual(await h.setPersistent(false), { ok: true });
     assert.equal(h.executeCalls.length, 0, 'remote.commands.execute must not be used when the silent route is available');
     assert.deepEqual(h.fetchCalls.map(call => [call.method, call.url, call.body]), [
-      ['POST', 'persistent-mode/control', { sessionId: SESSION_ID, action: 'on', budget: '30m' }],
-      ['POST', 'persistent-mode/control', { sessionId: SESSION_ID, action: 'budget', budget: '2h' }],
-      ['POST', 'persistent-mode/control', { sessionId: SESSION_ID, action: 'pause' }],
-      ['POST', 'persistent-mode/control', { sessionId: SESSION_ID, action: 'resume' }],
-      ['POST', 'persistent-mode/control', { sessionId: SESSION_ID, action: 'off' }],
+      ['POST', 'longturn/control', { sessionId: SESSION_ID, action: 'on', budget: '30m' }],
+      ['POST', 'longturn/control', { sessionId: SESSION_ID, action: 'budget', budget: '2h' }],
+      ['POST', 'longturn/control', { sessionId: SESSION_ID, action: 'pause' }],
+      ['POST', 'longturn/control', { sessionId: SESSION_ID, action: 'resume' }],
+      ['POST', 'longturn/control', { sessionId: SESSION_ID, action: 'off' }],
     ]);
     for (const call of h.fetchCalls) {
       assert.equal(call.headers['content-type'], 'application/json');
@@ -3461,7 +3463,7 @@ test('silent control failures preserve the current effort and surface the Host m
     h = setupHostHttp({
       fetchOverride: async () => ({ ok: false, status: 502, json: async () => undefined }),
     });
-    assert.deepEqual(await h.resumePersistent(), { ok: false, error: 'Persistent control failed (HTTP 502)' });
+    assert.deepEqual(await h.resumePersistent(), { ok: false, error: 'LongTurn control failed (HTTP 502)' });
     assert.equal(h.executeCalls.length, 0);
   } finally {
     h.dispose();
@@ -3478,11 +3480,11 @@ test('HTTP hydration and control responses drive the UI through the local mode c
     list.set({
       ...snapshot,
       projectionsBySession: {
-        [SESSION_ID]: { values: { persistentMode: staleProjection }, state: 'ready', error: null },
+        [SESSION_ID]: { values: { longTurn: staleProjection }, state: 'ready', error: null },
       },
     });
-    const summaryView = h.mount(h.recording.get('conversation.input.model.options', 'persistent-mode').component);
-    const badgeView = h.mount(h.recording.get('conversation.input.right', 'persistent-input-badge').component);
+    const summaryView = h.mount(h.recording.get('conversation.input.model.options', 'longturn').component);
+    const badgeView = h.mount(h.recording.get('conversation.input.right', 'longturn-input-badge').component);
     const summaryProps = {
       sessionId: SESSION_ID,
       locked: false,
@@ -3496,7 +3498,7 @@ test('HTTP hydration and control responses drive the UI through the local mode c
     await flushAsync();
     assert.equal(h.fetchCalls.length, 1);
     assert.equal(h.fetchCalls[0].method, 'GET');
-    assert.equal(h.fetchCalls[0].url, `persistent-mode/control?sessionId=${encodeURIComponent(SESSION_ID)}`);
+    assert.equal(h.fetchCalls[0].url, `longturn/control?sessionId=${encodeURIComponent(SESSION_ID)}`);
     assert.equal(h.fetchCalls[0].headers.accept, 'application/json');
     summaryView.render(summaryProps);
 
@@ -3545,11 +3547,11 @@ test('a newer log-derived projection wins over a stale local cache after a manua
     h.ctx.sessions.list.set({
       ...h.ctx.sessions.list.getSnapshot(),
       projectionsBySession: {
-        [SESSION_ID]: { values: { persistentMode: staleProjection }, state: 'ready', error: null },
+        [SESSION_ID]: { values: { longTurn: staleProjection }, state: 'ready', error: null },
       },
     });
-    const summaryView = h.mount(h.recording.get('conversation.input.model.options', 'persistent-mode').component);
-    const badgeView = h.mount(h.recording.get('conversation.input.right', 'persistent-input-badge').component);
+    const summaryView = h.mount(h.recording.get('conversation.input.model.options', 'longturn').component);
+    const badgeView = h.mount(h.recording.get('conversation.input.right', 'longturn-input-badge').component);
     await h.setPersistent(true, '2h');
     let projection = staleProjection;
     const summaryProps = {
@@ -3561,7 +3563,7 @@ test('a newer log-derived projection wins over a stale local cache after a manua
     let tree = summaryView.render(summaryProps);
     assert.equal(textOf(findClass(tree, 'dsh-persistent-summary-state')), '已开启');
     assert.equal(findClass(badgeView.render({ sessionId: SESSION_ID, useProjection: () => projection }), 'dsh-persistent-corner-badge').props['data-level'], '3');
-    // Manual `/persistent budget 4h` still appends command/done and updates
+    // Manual `/longturn budget 4h` still appends command/done and updates
     // both the Host runtime and the log-derived projection.
     projection = {
       active: true,
@@ -3573,7 +3575,7 @@ test('a newer log-derived projection wins over a stale local cache after a manua
     h.setHostMode(projection);
     const manualBadge = findClass(badgeView.render({ sessionId: SESSION_ID, useProjection: () => projection }), 'dsh-persistent-corner-badge');
     assert.equal(manualBadge.props['data-level'], '4');
-    assert.equal(manualBadge.props.title, 'Persistent 模式 已开启 · 预算 4h');
+    assert.equal(manualBadge.props.title, '续航 已开启 · 预算 4h');
     tree = summaryView.render(summaryProps);
     assert.equal(textOf(findClass(tree, 'dsh-persistent-summary-state')), '已开启');
     await flushAsync();
@@ -3660,7 +3662,7 @@ test('switching the active session immediately clears a reminder owned by the pr
     await flushAsync();
     await flushAsync();
     let tree = overlayView.render();
-    assert.equal(textOf(findClass(tree, 'dsh-persistent-reminder-text')), 'Persistent 已开启 · 预算 1h');
+    assert.equal(textOf(findClass(tree, 'dsh-persistent-reminder-text')), '续航已开启 · 预算 1h');
     assert.equal(clock.timeoutCount(), 1);
     badgeView.render({ sessionId: 'session-other', useProjection: () => makeInactiveMode() });
     tree = overlayView.render();
@@ -3691,7 +3693,7 @@ test('custom budgets use a neutral accent for pause/resume reminders instead of 
     await flushAsync();
     await flushAsync();
     let reminder = overlayView.render();
-    assert.equal(textOf(findClass(reminder, 'dsh-persistent-reminder-text')), 'Persistent 已暂停');
+    assert.equal(textOf(findClass(reminder, 'dsh-persistent-reminder-text')), '续航已暂停');
     assert.equal(findClass(reminder, 'dsh-persistent-reminder-layer').props['data-tier'], '0');
     assert.equal(findClass(reminder, 'dsh-persistent-reminder-layer').props.style['--dsh-pm-reminder-accent'], '#94a3b8');
     paneView.unmount();
@@ -3714,7 +3716,7 @@ test('the optional fetch probe tolerates a Cordis no-inject error and uses brows
     // and the documented legacy transport remains usable.
     assert.deepEqual(await h.pausePersistent(), { ok: true });
     assert.equal(h.executeCalls.length, 1);
-    assert.deepEqual(h.executeCalls[0], [SESSION_ID, '/persistent pause', []]);
+    assert.deepEqual(h.executeCalls[0], [SESSION_ID, '/longturn pause', []]);
 
   } finally {
     h.dispose();
@@ -3742,7 +3744,7 @@ test('the optional fetch probe tolerates a Cordis no-inject error and uses brows
   try {
     assert.deepEqual(await browser.resumePersistent(), { ok: true });
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].url, 'persistent-mode/control');
+    assert.equal(calls[0].url, 'longturn/control');
     assert.equal(calls[0].init.method, 'POST');
     assert.deepEqual(JSON.parse(calls[0].init.body), { sessionId: SESSION_ID, action: 'resume' });
     assert.equal(browser.executeCalls.length, 0, 'window.fetch path must not call remote.commands.execute');

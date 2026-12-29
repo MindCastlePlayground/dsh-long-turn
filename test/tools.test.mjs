@@ -147,22 +147,23 @@ function makeHarness({ active = true, live = true } = {}) {
 test('persistent tools expose native ToolDefinitions with supported JSON Schema keywords only', () => {
   const { runtime } = makeHarness()
   const definitions = createPersistentToolDefinitions(runtime)
-  assert.equal(definitions.length, 4)
+  assert.equal(definitions.length, 5)
   assert.deepEqual(definitions.map((tool) => tool.name), PERSISTENT_TOOL_NAMES)
   assert.deepEqual(PERSISTENT_TOOL_NAMES, [
-    'persistent_clock',
-    'persistent_checkpoint',
-    'persistent_wait',
-    'persistent_watch_file',
+    'longturn_clock',
+    'longturn_checkpoint',
+    'longturn_wait',
+    'longturn_watch_file',
+    'longturn_finish',
   ])
   assert.deepEqual(
     createPersistentTools(runtime).map((tool) => tool.name),
     PERSISTENT_TOOL_NAMES,
   )
-  assert.equal(createPersistentClockTool(runtime).name, 'persistent_clock')
-  assert.equal(createPersistentCheckpointTool(runtime).name, 'persistent_checkpoint')
-  assert.equal(createPersistentWaitTool(runtime).name, 'persistent_wait')
-  assert.equal(createPersistentWatchFileTool(runtime).name, 'persistent_watch_file')
+  assert.equal(createPersistentClockTool(runtime).name, 'longturn_clock')
+  assert.equal(createPersistentCheckpointTool(runtime).name, 'longturn_checkpoint')
+  assert.equal(createPersistentWaitTool(runtime).name, 'longturn_wait')
+  assert.equal(createPersistentWatchFileTool(runtime).name, 'longturn_watch_file')
 
   for (const tool of definitions) {
     assert.equal(tool.host, 'independent')
@@ -173,14 +174,14 @@ test('persistent tools expose native ToolDefinitions with supported JSON Schema 
     assert.equal(typeof tool.output.schema, 'object')
     assert.equal(typeof tool.output.render, 'function')
     assert.equal(typeof tool.execute, 'function')
-    assert.ok(tool.description.includes('Persistent'))
+    assert.ok(tool.description.includes('LongTurn'))
   }
 
   const clock = definitions[0]
   const checkpoint = definitions[1]
   const wait = definitions[2]
   const watch = definitions[3]
-  assert.deepEqual(clock.parameters.properties, {})
+  assert.equal(clock.parameters.properties.query.type, 'string')
   assert.deepEqual(checkpoint.parameters.required, ['summary'])
   assert.deepEqual(wait.parameters.required, ['seconds', 'reason'])
   assert.equal(wait.parameters.properties.seconds.type, 'integer')
@@ -219,13 +220,14 @@ test('persistent tools expose native ToolDefinitions with supported JSON Schema 
   }
 })
 
-test('all tools require a live exec.agent and active Persistent mode', async () => {
+test('all tools require a live exec.agent and active LongTurn', async () => {
   const definitions = createPersistentToolDefinitions(makeHarness().runtime)
   const argsByTool = {
-    persistent_clock: {},
-    persistent_checkpoint: { summary: 'progress' },
-    persistent_wait: { seconds: 5, reason: 'poll' },
-    persistent_watch_file: {
+    longturn_clock: {},
+    longturn_finish: { outcome: 'complete', summary: 'verified' },
+    longturn_checkpoint: { summary: 'progress' },
+    longturn_wait: { seconds: 5, reason: 'poll' },
+    longturn_watch_file: {
       path: WATCH_PATH,
       timeoutSeconds: 5,
       reason: 'watch artifact',
@@ -266,7 +268,7 @@ test('all tools require a live exec.agent and active Persistent mode', async () 
   }
 })
 
-test('persistent_clock returns runtime clock data and renders canonical JSON text', async () => {
+test('longturn_clock returns runtime clock data and renders canonical JSON text', async () => {
   const { runtime, agent, calls, clockValue } = makeHarness()
   const tool = createPersistentClockTool(runtime)
   const value = await tool.execute({}, { agent, signal: new AbortController().signal })
@@ -277,6 +279,11 @@ test('persistent_clock returns runtime clock data and renders canonical JSON tex
     { type: 'text', text: JSON.stringify(value) },
   ])
   assert.deepEqual(JSON.parse(tool.output.render({}, value)[0].text), clockValue)
+  runtime.clock = (sessionId, query) => ({ ...clockValue, history: query })
+  assert.equal((await tool.execute({ query: ' #1 ' }, { agent })).history, '#1')
+  for (const query of [' ', 12, 'a'.repeat(161)]) {
+    await assert.rejects(tool.execute({ query }, { agent }), /query/)
+  }
   await assert.rejects(
     tool.execute(undefined, { agent, signal: new AbortController().signal }),
     /object/i,
@@ -287,7 +294,7 @@ test('persistent_clock returns runtime clock data and renders canonical JSON tex
   )
 })
 
-test('persistent_checkpoint validates args, trims summary, and returns/render the saved value', async () => {
+test('longturn_checkpoint validates args, trims summary, and returns/render the saved value', async () => {
   const { runtime, agent, calls } = makeHarness()
   const tool = createPersistentCheckpointTool(runtime)
   const signal = new AbortController().signal
@@ -327,7 +334,7 @@ test('persistent_checkpoint validates args, trims summary, and returns/render th
   assert.equal(calls.checkpoint.length, 1)
 })
 
-test('persistent_wait validates bounds and reason, forwards signal, and renders the wait result', async () => {
+test('longturn_wait validates bounds and reason, forwards signal, and renders the wait result', async () => {
   const { runtime, agent, calls } = makeHarness()
   const tool = createPersistentWaitTool(runtime)
   const signal = new AbortController().signal
@@ -375,7 +382,7 @@ test('persistent_wait validates bounds and reason, forwards signal, and renders 
   assert.equal(calls.wait.length, 1)
 })
 
-test('persistent_wait propagates AbortError from the runtime wait promise', async () => {
+test('longturn_wait propagates AbortError from the runtime wait promise', async () => {
   const { runtime, agent } = makeHarness()
   const originalWait = runtime.wait
   runtime.wait = () => {
@@ -392,7 +399,7 @@ test('persistent_wait propagates AbortError from the runtime wait promise', asyn
   runtime.wait = originalWait
 })
 
-test('persistent_wait forwards and renders immediate waited:false user results', async () => {
+test('longturn_wait forwards and renders immediate waited:false user results', async () => {
   const { runtime, agent } = makeHarness()
   runtime.wait = () => Promise.resolve({
     waited: false,
@@ -416,7 +423,7 @@ test('persistent_wait forwards and renders immediate waited:false user results',
   ])
 })
 
-test('persistent_watch_file validates path, timeout, reason, forwards signal, and renders results', async () => {
+test('longturn_watch_file validates path, timeout, reason, forwards signal, and renders results', async () => {
   const { runtime, agent, calls } = makeHarness()
   const tool = createPersistentWatchFileTool(runtime)
   const signal = new AbortController().signal
@@ -487,7 +494,7 @@ test('persistent_watch_file validates path, timeout, reason, forwards signal, an
   assert.equal(calls.watchFile.length, 1)
 })
 
-test('persistent_watch_file propagates AbortError from runtime.watchFile', async () => {
+test('longturn_watch_file propagates AbortError from runtime.watchFile', async () => {
   const { runtime, agent } = makeHarness()
   runtime.watchFile = () => {
     const error = new Error('watch aborted')
