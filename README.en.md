@@ -12,9 +12,9 @@ Open **LongTurn** in the model menu. Drag the slider from Off or select **Auto-r
 
 LongTurn defaults to completing the requested outcome, including necessary
 repairs and verification when authorized. A diagnosis or a proposal awaiting
-approval can itself be the deliverable. With Stop That Shit 0.3.1-hub.2,
-the current scope is refreshed while this session is active. Use `/sts` to
-inspect its limits. Full Access does not expand the task.
+approval can itself be the deliverable. Full Access does not expand the task.
+LongTurn works and updates independently. Other plugins may query the
+`longturn/active` signal. Plugin context does not count as user feedback.
 
 | Command | Effect |
 | --- | --- |

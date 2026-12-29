@@ -1,6 +1,6 @@
 {
   "name": "dsh-longturn",
-  "version": "0.15.0-hub.2",
+  "version": "0.15.0-hub.3",
   "description": "LongTurn keeps DSH tasks in one turn with live steering, tool verification, independent reviews and resumable monitoring.",
   "license": "MIT",
   "author": "DSH Persistent Mode Contributors",

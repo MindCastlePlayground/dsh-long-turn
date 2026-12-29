@@ -3065,9 +3065,9 @@ export class PersistentRuntime {
       if (event.type !== 'user/message') return
       const data = event.data
       const source = data?.source
-      // Clock and compaction updates are logged as user/message too. They
-      // neither change the user's instructions nor invalidate verified work.
-      if (source?.kind === 'longturn' || source?.kind === 'runtime-context' || source?.kind === 'stop-that-shit') return
+      // Plugins also append user-role context. Only user input and Goal rounds
+      // can replace the current turn's instructions or restart its progress count.
+      if (source?.kind !== 'user' && source?.kind !== 'goal') return
       run.finishIntent = null
       run.inlineReply = null
       run.inlineReminders = 0

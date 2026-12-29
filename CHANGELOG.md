@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.15.0-hub.3]
+
+- Distinguish user input and Goal rounds from plugin context without requiring specific plugins.
+
 ## [0.15.0-hub.2]
 
 - Share the active session signal with Stop That Shit. Keep scope reminders separate from human feedback and preserve the user's requested stopping point across recovery and review.

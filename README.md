@@ -13,11 +13,11 @@
 
 **从旧版切换**　请先停用 `dsh-persistent-mode`，再启用 `dsh-longturn`。本分支沿用旧任务目录，同一份数据只启用一个版本。自定义配置改放到 `longturn` 条目下，原 `/persistent` 命令改为 `/longturn`。
 
-## 与 Stop That Shit 一起使用
+## 任务范围
 
 续航默认自主完成当前目标。要求“排查并修好”时，模型应持续取证、修复并验证，遇到能解决的失败继续处理。要求“只查根因”时，交付证据和结论即完成。明确要求确认的步骤会留到获准后再做。Full Access 不扩大任务范围。
 
-搭配 [Stop That Shit](https://github.com/MindCastlePlayground/dsh-stop-that-shit) `0.3.1-hub.2` 时，续航向同一宿主内的插件提供当前会话是否活跃的信号。STS 在活跃期间补充任务边界。原有文件、依赖和委派限制继续有效。使用 `/sts` 可核对当前状态。
+续航可以独立安装、升级和使用。其他插件可通过 `longturn/active` 查询当前会话是否在续航。插件补充的上下文不会被当作用户插话。
 
 ## 会话命令
 

@@ -7475,7 +7475,7 @@ test('three identical tool-free Goal replies pause only consecutive unsteered ro
   reply()
   reply()
   assert.equal(h.runtime.isActive(h.session.id), true)
-  reply({ type: 'user/message', data: { source: { kind: 'stop-that-shit' } } })
+  reply({ type: 'user/message', data: { source: { kind: 'other-plugin-context' } } })
   assert.equal(h.runtime.status(h.session.id).pauseReason, 'repeated-reply')
   assert.equal(h.goals.currentGoal.activation, 'disarmed')
   assert.equal(h.runtime.isActive(h.session.id), false)
