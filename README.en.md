@@ -1,6 +1,6 @@
 # LongTurn for DSH
 
-[Download](https://github.com/MindCastlePlayground/dsh-persistent-mode/releases/latest) · [简体中文](README.md) · [Changelog](CHANGELOG.md) · [MIT](LICENSE)
+[Download](https://github.com/MindCastlePlayground/dsh-long-turn/releases/latest) · [简体中文](README.md) · [Changelog](CHANGELOG.md) · [MIT](LICENSE)
 
 Keep execution, steering and verification in one DSH turn. The plugin keeps your chosen model, reasoning setting and approval policy. A native DSH Goal is reserved for recovery across turns.
 

@@ -1,6 +1,6 @@
 # 续航 · LongTurn
 
-[下载安装包](https://github.com/MindCastlePlayground/dsh-persistent-mode/releases/latest) · [English](README.en.md) · [变更记录](CHANGELOG.md) · [MIT](LICENSE)
+[下载安装包](https://github.com/MindCastlePlayground/dsh-long-turn/releases/latest) · [English](README.en.md) · [变更记录](CHANGELOG.md) · [MIT](LICENSE)
 
 给 DSH 一个任务，在同一轮内执行、检查和修正。你可以中途提问、改变要求，也可以让模型先交付结果，再等外部条件满足后回来核对。沿用当前模型、推理档和审批设置。
 

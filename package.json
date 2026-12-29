@@ -6,10 +6,10 @@
   "author": "DSH Persistent Mode Contributors",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/MindCastlePlayground/dsh-persistent-mode.git"
+    "url": "git+https://github.com/MindCastlePlayground/dsh-long-turn.git"
   },
-  "homepage": "https://github.com/MindCastlePlayground/dsh-persistent-mode#readme",
-  "bugs": "https://github.com/MindCastlePlayground/dsh-persistent-mode/issues",
+  "homepage": "https://github.com/MindCastlePlayground/dsh-long-turn#readme",
+  "bugs": "https://github.com/MindCastlePlayground/dsh-long-turn/issues",
   "private": true,
   "keywords": [
     "dsh",
